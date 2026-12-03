@@ -1,0 +1,2105 @@
+'use strict';
+/* =========================================================
+   Studyscape — a study planner that turns your free time
+   into a schedule that hits every deadline.
+   All data lives in this browser (localStorage).
+   ========================================================= */
+
+const STORE = 'studyscape.v1';
+const EPOCH = new Date(2020, 0, 1);
+const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const DOW_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MON_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const TYPES = {
+  assignment: { label: 'Assignment', icon: '✎', hours: 3 },
+  project: { label: 'Project', icon: '⬢', hours: 8 },
+  quiz: { label: 'Quiz', icon: '◆', hours: 2 },
+  exam: { label: 'Exam', icon: '★', hours: 6 },
+  research: { label: 'Research', icon: '⚗', hours: 0, color: '#e879f9' },
+  event: { label: 'Misc event', icon: '✦', hours: 0, color: '#fbbf24' },
+  special: { label: 'Special date', icon: '✧', hours: 0, color: '#f472b6' },
+};
+const isWork = type => type === 'assignment' || type === 'project';   // things you hand in (vs. sit)
+const isTimed = type => type === 'research' || type === 'event' || type === 'special';   // blocks of time, not deadlines
+// special dates can span several days (e.g. a trip, a conference)
+const multiDay = t => t.type === 'special' && !!t.thru && t.thru > t.due;
+const ALLDAY_REMIND_AT = 9 * 60;   // all-day special dates remind relative to 9:00 AM
+const isDeadline = t => !isTimed(t.type);
+const PPM = 1.1;          // pixels per minute in week view
+const MIN_SESSION = 20;   // never schedule a session shorter than this
+const NEUTRAL = '#8d92b4';
+
+/* ---------- helpers ---------- */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const pad = n => String(n).padStart(2, '0');
+const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parse = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const addDays = (d, n) => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() + n); return x; };
+const dayNum = s => Math.round((parse(s) - EPOCH) / 864e5);
+const fromDayNum = n => addDays(EPOCH, n);
+const toMin = t => { const [h, m] = String(t || '0:0').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+const hm = m => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+const uid = () => Math.random().toString(36).slice(2, 10);
+const todayStr = () => ymd(new Date());
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+function fmt(m) {
+  m = ((m % 1440) + 1440) % 1440;
+  const h = Math.floor(m / 60), mm = m % 60, ap = h >= 12 ? 'pm' : 'am', h12 = ((h + 11) % 12) + 1;
+  return mm ? `${h12}:${pad(mm)}${ap}` : `${h12}${ap}`;
+}
+function dur(m) {
+  m = Math.round(m);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60), r = m % 60;
+  return r ? `${h}h ${r}m` : `${h}h`;
+}
+const hrs = m => { const h = m / 60; return (Math.round(h * 10) / 10).toString().replace(/\.0$/, '') + 'h'; };
+const nowAbs = () => { const n = new Date(); return dayNum(ymd(n)) * 1440 + n.getHours() * 60 + n.getMinutes(); };
+const startOfWeek = d => { const x = addDays(d, 0); return addDays(x, -((x.getDay() + 6) % 7)); };
+const prettyDate = s => { const d = parse(s); return `${DOW[d.getDay()]}, ${MON[d.getMonth()]} ${d.getDate()}`; };
+
+/* ---------- state ---------- */
+const W = (start, end) => ({ start, end });
+
+function demo() {
+  const t = new Date(), d = n => ymd(addDays(t, n));
+  const courses = [
+    { id: 'c1', name: 'Calculus II', color: '#8b5cf6' },
+    { id: 'c2', name: 'Organic Chem', color: '#10d9a8' },
+    { id: 'c3', name: 'World History', color: '#ff8a3d' },
+    { id: 'c4', name: 'Intro to CS', color: '#38bdf8' },
+  ];
+  const tasks = [
+    { id: uid(), title: 'Lab 6: Recursion', courseId: 'c4', type: 'assignment', due: d(2), dueTime: '23:59', hours: 2, notes: '' },
+    { id: uid(), title: 'Quiz 4: Series', courseId: 'c1', type: 'quiz', due: d(4), dueTime: '10:00', hours: 2.5, notes: 'Ratio + comparison tests' },
+    { id: uid(), title: 'Essay: Silk Road Trade', courseId: 'c3', type: 'assignment', due: d(7), dueTime: '23:59', hours: 6, notes: '1500 words, 5 sources' },
+    { id: uid(), title: 'Midterm 2', courseId: 'c2', type: 'exam', due: d(10), dueTime: '09:00', hours: 8, notes: 'Ch. 7–11, mechanisms!' },
+    { id: uid(), title: 'Project: Text Adventure', courseId: 'c4', type: 'project', due: d(14), dueTime: '23:59', hours: 10, notes: '' },
+    { id: uid(), title: 'Final Exam', courseId: 'c1', type: 'exam', due: d(20), dueTime: '13:00', hours: 12, notes: 'Cumulative' },
+    { id: 'r1', title: 'Thesis research', courseId: '', type: 'research', due: d(-7), dueTime: '08:00', start: '08:00', end: '09:30', repeat: [2, 4, 6], until: '', hours: 0, notes: 'Lab group project', ov: {},
+      flex: true, mins: 90, winStart: '08:00', winEnd: '22:00' },
+    { id: uid(), title: 'Soccer practice', courseId: '', type: 'event', due: d(3), dueTime: '17:30', start: '17:30', end: '19:00', repeat: [], until: '', hours: 0, notes: 'Bring cleats', ov: {} },
+  ];
+  const meets = demoMeetings();
+  courses.forEach(c => { c.meetings = meets[c.id] || []; });
+  const weekday = [W('16:00', '18:30'), W('19:30', '22:00')];
+  return {
+    demo: true,
+    courses,
+    tasks,
+    availability: {
+      0: [W('13:00', '17:00')],
+      1: weekday.map(w => ({ ...w })), 2: weekday.map(w => ({ ...w })), 3: weekday.map(w => ({ ...w })), 4: weekday.map(w => ({ ...w })),
+      5: [W('14:00', '17:00')],
+      6: [W('10:00', '13:00'), W('15:00', '18:00')],
+    },
+    log: [
+      { id: uid(), taskId: tasks[0].id, date: d(-1), start: '16:00', end: '17:00' },
+      { id: uid(), taskId: tasks[2].id, date: d(-1), start: '19:30', end: '21:00' },
+      { id: uid(), taskId: tasks[3].id, date: d(-2), start: '16:00', end: '17:30' },
+    ],
+    skips: [],
+    blocked: [],
+    pins: [],
+    goals: {
+      [ymd(startOfWeek(t))]: {
+        text: { c1: 'Master ratio & comparison tests\nRedo quiz 3 mistakes', c2: 'Memorize ch. 9 mechanisms', r1: 'Finish lit review draft\nEmail Dr. Patel about data' },
+        done: {},
+      },
+    },
+    goalsDismissed: {},
+    exported: {},
+    settings: {
+      maxSession: 90, breakMin: 10, bufferDays: 1, classBuffer: 10,
+      remindSessions: 10, remindClasses: 0,
+      remindDefaults: { deadline: [1440], event: [15], research: [10], special: [0] },
+    },
+  };
+}
+
+const KINDS = ['Lecture', 'Lab', 'Tutorial', 'Seminar', 'Discussion', 'Studio'];
+const mkMeet = (kind, days, start, end, place = '') => ({ id: uid(), kind, days, start, end, place });
+function demoMeetings() {
+  return {
+    c1: [mkMeet('Lecture', [1, 3, 5], '09:00', '09:50', 'Hall B 120'), mkMeet('Tutorial', [4], '15:00', '15:50', 'Math 204')],
+    c2: [mkMeet('Lecture', [2, 4], '11:00', '12:15', 'Chem 101'), mkMeet('Lab', [3], '14:00', '16:50', 'Chem Lab 3')],
+    c3: [mkMeet('Lecture', [2, 4], '13:30', '14:45', 'Arts 210')],
+    c4: [mkMeet('Lecture', [1, 3], '10:30', '11:45', 'Eng 1A'), mkMeet('Lab', [5], '13:00', '14:50', 'CS Lab')],
+  };
+}
+
+function blank() {
+  const s = demo();
+  return { ...s, demo: false, courses: [], tasks: [], log: [], skips: [], blocked: [], pins: [], goals: {}, goalsDismissed: {}, exported: {} };
+}
+
+function load() {
+  try {
+    const s = JSON.parse(localStorage.getItem(STORE));
+    if (s && s.availability) {
+      const st = { ...blank(), ...s, settings: { ...blank().settings, ...(s.settings || {}) } };
+      st.courses.forEach(c => { c.meetings ||= []; });
+      // sample data saved before class times existed: give it some
+      if (st.demo && !st.courses.some(c => c.meetings.length)) {
+        const m = demoMeetings(); st.courses.forEach(c => { c.meetings = m[c.id] || []; });
+      }
+      return st;
+    }
+  } catch { /* fall through */ }
+  return demo();
+}
+let state = load();
+const save = () => {
+  flexCache.clear();
+  localStorage.setItem(STORE, JSON.stringify(state));
+  if (typeof queueSync === 'function') queueSync();   // live phone sync (if connected)
+};
+
+const ui = { mode: 'week', anchor: new Date(), scrolled: false, showDone: false };
+let plan = { sessions: [], risk: {}, overdue: [] };
+
+const course = id => state.courses.find(c => c.id === id) || { id: '', name: 'General', color: NEUTRAL };
+const task = id => state.tasks.find(t => t.id === id);
+const loggedMin = id => state.log.filter(l => l.taskId === id).reduce((a, l) => a + toMin(l.end) - toMin(l.start), 0);
+const taskTotal = t => Math.round(t.hours * 60);
+const taskProgress = t => t.done ? 1 : clamp(loggedMin(t.id) / Math.max(1, taskTotal(t)), 0, 1);
+const dueAbs = t => dayNum(t.due) * 1440 + toMin(t.dueTime || '23:59');
+
+/* ---------- class meetings & free time ---------- */
+const meetingActive = (c, key) => (!c.termStart || key >= c.termStart) && (!c.termEnd || key <= c.termEnd);
+function meetingsOn(key) {
+  const dow = parse(key).getDay(), out = [];
+  for (const c of state.courses) {
+    if (!meetingActive(c, key)) continue;
+    for (const m of c.meetings || []) {
+      const s = toMin(m.start), e = toMin(m.end);
+      if (m.days.includes(dow) && e > s) out.push({ c, m, start: s, end: e });
+    }
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+function subtract(ivs, busyList) {
+  for (const [bs, be] of busyList) {
+    ivs = ivs.flatMap(([a, b]) => (be <= a || bs >= b) ? [[a, b]] : [[a, bs], [be, b]].filter(([x, y]) => y - x > 0));
+  }
+  return ivs;
+}
+// does a research block / event naturally happen on this date?
+const naturalOn = (t, key) => t.repeat?.length
+  ? t.repeat.includes(parse(key).getDay()) && key >= t.due && (!t.until || key <= t.until)
+  : multiDay(t) ? key >= t.due && key <= t.thru
+  : key === t.due;
+const isFlex = t => t.type === 'research' && t.flex;
+
+// fixed-time research blocks & misc events on a date (weekly repeats, plus single moved ones)
+function fixedOccurrencesOn(key) {
+  const out = [];
+  for (const t of state.tasks) {
+    if (!isTimed(t.type) || t.allDay) continue;
+    const ov = t.ov || {};
+    if (!isFlex(t) && naturalOn(t, key) && !ov[key]) out.push({ t, nat: key, start: toMin(t.start), end: toMin(t.end) });
+    for (const [nat, o] of Object.entries(ov)) {
+      if (!o.skip && o.date === key) out.push({ t, nat, start: toMin(o.start), end: toMin(o.end), moved: true });
+    }
+  }
+  return out;
+}
+
+/* Flexible research: "give me 2h on Tue & Thu" — each day it's slotted into the first open gap
+   that doesn't clash with classes, events, other research or sessions you've placed/done.
+   Free time is tried first; if that's full, any open gap inside the research's time range. */
+const flexCache = new Map();
+function flexOn(key) {
+  if (flexCache.has(key)) return flexCache.get(key);
+  const res = { placed: [], unfit: [] };
+  flexCache.set(key, res);
+  const list = state.tasks.filter(t => isFlex(t) && naturalOn(t, key) && !(t.ov || {})[key]);
+  if (!list.length || state.blocked.includes(key)) return res;
+  const buf = state.settings.classBuffer || 0;
+  const busy = [
+    ...meetingsOn(key).map(x => [x.start - buf, x.end + buf]),
+    ...fixedOccurrencesOn(key).map(o => [o.start, o.end]),
+    ...[...state.log, ...(state.pins || []), ...state.skips].filter(b => b.date === key).map(b => [toMin(b.start), toMin(b.end)]),
+  ];
+  const avail = (state.availability[parse(key).getDay()] || []).map(w => [toMin(w.start), toMin(w.end)]);
+  const firstFit = (ivs, need) => ivs.sort((a, b) => a[0] - b[0]).find(([a, b]) => b - a >= need)?.[0];
+  for (const t of list) {
+    const need = Math.max(15, t.mins || 60), lo = toMin(t.winStart || '08:00'), hi = toMin(t.winEnd || '22:00');
+    const taken = [...busy, ...res.placed.map(o => [o.start, o.end])];
+    const inRange = ivs => ivs.map(([a, b]) => [Math.max(a, lo), Math.min(b, hi)]).filter(([a, b]) => b > a);
+    let s = firstFit(subtract(inRange(avail), taken), need);
+    if (s == null) s = firstFit(subtract([[lo, hi]], taken), need);
+    if (s == null) res.unfit.push(t);
+    else res.placed.push({ t, nat: key, start: s, end: s + need, flex: true });
+  }
+  return res;
+}
+
+// special dates on a day: all-day ones (heads-up only) and ones with a time slot
+function specialsOn(key) {
+  const allDay = state.tasks.filter(t => t.type === 'special' && t.allDay && naturalOn(t, key) && !t.ov?.[key]?.skip)
+    .map(t => ({ t, allDay: true, start: -1 }));
+  const timed = occurrencesOn(key).filter(o => o.t.type === 'special');
+  return [...allDay, ...timed];
+}
+const specialColor = t => t.courseId ? course(t.courseId).color : TYPES.special.color;
+function specialChip(o) {
+  const t = o.t, when = o.allDay ? 'All day' : `${fmt(o.start)} – ${fmt(o.end)}`;
+  return `<div class="chip special ${o.allDay ? 'allday' : ''}" style="--c:${specialColor(t)}" data-task="${t.id}" title="${esc(t.title)} · ${when}${t.notes ? ' · ' + esc(t.notes) : ''}">
+    <span class="ic">✧</span>${o.allDay ? '' : `<span class="ctm">${fmt(o.start)}</span>`}${esc(t.title)}</div>`;
+}
+
+// everything research/event-like happening on a date
+function occurrencesOn(key) {
+  return [...fixedOccurrencesOn(key), ...flexOn(key).placed].filter(o => o.end > o.start).sort((a, b) => a.start - b.start);
+}
+// free-time windows on a date, minus classes (with travel buffer), events/research and any extra busy ranges
+function freeOn(key, extra = []) {
+  if (state.blocked.includes(key)) return [];
+  const buf = state.settings.classBuffer || 0;
+  const ivs = (state.availability[parse(key).getDay()] || []).map(w => [toMin(w.start), toMin(w.end)]).filter(([a, b]) => b > a);
+  return subtract(ivs, [
+    ...meetingsOn(key).map(x => [x.start - buf, x.end + buf]),
+    ...occurrencesOn(key).map(o => [o.start, o.end]),
+    ...extra,
+  ]);
+}
+
+/* ---------- weekly goals ---------- */
+const weekKey = d => ymd(startOfWeek(typeof d === 'string' ? parse(d) : d));
+function goalTargets() {
+  return [
+    ...state.courses.map(c => ({ id: c.id, name: c.name || 'Untitled course', color: c.color })),
+    ...state.tasks.filter(t => t.type === 'research').map(t => ({ id: t.id, name: `${TYPES.research.icon} ${t.title}`, color: t.courseId ? course(t.courseId).color : TYPES.research.color })),
+    { id: '_', name: 'General', color: '#cbd5e1' },
+  ];
+}
+const goalLines = (wk, id) => (state.goals?.[wk]?.text?.[id] || '').split('\n').map(s => s.trim()).filter(Boolean);
+const goalDone = (wk, id, line) => !!state.goals?.[wk]?.done?.[`${id}|${line}`];
+// first target (in order) that has goals this week
+function goalsFor(dateKey, ids) {
+  const wk = weekKey(dateKey);
+  for (const id of ids) {
+    if (!id) continue;
+    const lines = goalLines(wk, id);
+    if (lines.length) return { id, wk, lines };
+  }
+  return null;
+}
+function goalHtml(g, h) {
+  if (!g || h < 70) return '';
+  const open = g.lines.filter(l => !goalDone(g.wk, g.id, l));
+  return `<div class="b-goal">🎯 ${open.length ? open.map(esc).join(' · ') : 'Week goals done ✓'}</div>`;
+}
+
+/* =========================================================
+   Scheduler
+   Splits each task's remaining hours into focused sessions
+   inside your free-time windows. At each opening it picks
+   the task with the highest "pressure" =
+       minutes still needed / free minutes left before its target
+   Target = end of the day before it's due (buffer), so you
+   finish early. Sessions of one task are spread across days.
+   ========================================================= */
+function schedule() {
+  const S = state.settings;
+  const now = nowAbs();
+  const start = Math.ceil(now / 15) * 15;
+  const today = dayNum(todayStr());
+
+  // sessions you dragged somewhere are "pinned": kept exactly where you put them
+  const pins = (state.pins || []).filter(p => {
+    const t = task(p.taskId);
+    return t && !t.done && isDeadline(t) && dayNum(p.date) * 1440 + toMin(p.end) > now;
+  });
+  const pinnedMin = {};
+  for (const p of pins) pinnedMin[p.taskId] = (pinnedMin[p.taskId] || 0) + toMin(p.end) - toMin(p.start);
+  const sessions = pins.map(p => ({
+    id: 'pin:' + p.id, pinId: p.id, pinned: true, taskId: p.taskId,
+    abs: dayNum(p.date) * 1440 + toMin(p.start), date: p.date, start: toMin(p.start), end: toMin(p.end),
+  }));
+
+  const overdue = [];
+  const jobs = [];
+  for (const t of state.tasks) {
+    if (t.done || !isDeadline(t)) continue;
+    const rem = Math.max(0, taskTotal(t) - loggedMin(t.id) - (pinnedMin[t.id] || 0));
+    const hard = dueAbs(t);
+    if (hard <= now) { overdue.push(t.id); continue; }
+    if (rem <= 0) continue;
+    const soft = Math.min(hard, (dayNum(t.due) - S.bufferDays) * 1440 + 1440);
+    jobs.push({ t, rem, hard, soft, perDay: {} });
+  }
+
+  // occupied time: completed sessions, pinned sessions + slots you said you can't make
+  const busy = {};
+  for (const b of [...state.log, ...state.skips, ...pins]) (busy[b.date] ||= []).push([toMin(b.start), toMin(b.end)]);
+
+  // free windows from now until the last deadline
+  const lastDay = jobs.length ? Math.floor(Math.max(...jobs.map(j => j.hard)) / 1440) : -1;
+  const wins = [];
+  for (let dn = today; dn <= lastDay; dn++) {
+    const key = ymd(fromDayNum(dn));
+    for (const [a, b] of freeOn(key, busy[key] || [])) {
+      const s = Math.max(dn * 1440 + a, start), e = dn * 1440 + b;
+      if (e - s >= MIN_SESSION) wins.push({ s, e });
+    }
+  }
+  wins.sort((x, y) => x.s - y.s);
+
+  const cap = (from, to) => {
+    let m = 0;
+    for (const w of wins) {
+      if (w.s >= to) break;
+      m += Math.max(0, Math.min(w.e, to) - Math.max(w.s, from));
+    }
+    return m;
+  };
+
+  for (const w of wins) {
+    let t = w.s;
+    while (w.e - t >= MIN_SESSION) {
+      const dn = Math.floor(t / 1440);
+      let best = null, bestScore = -1;
+      for (const j of jobs) {
+        if (j.rem <= 0) continue;
+        if (t + Math.min(j.rem, MIN_SESSION) > j.hard) continue;
+        const target = t < j.soft ? j.soft : j.hard;
+        let score = j.rem / Math.max(cap(t, target), 1);
+        if (t >= j.soft) score += 1;                       // past the buffer: urgent
+        const today_n = j.perDay[dn] || 0;
+        if (today_n >= 2 && score < 0.9) continue;          // don't grind one subject all night
+        if (today_n >= 1 && score < 0.9) score *= 0.35;     // prefer variety
+        if (score > bestScore + 1e-9 || (best && Math.abs(score - bestScore) < 1e-9 && j.hard < best.hard)) {
+          best = j; bestScore = score;
+        }
+      }
+      if (!best) break;
+      const room = Math.min(w.e - t, best.hard - t);
+      let len = Math.min(S.maxSession, room);
+      const remRounded = Math.max(MIN_SESSION, Math.ceil(best.rem / 5) * 5);
+      if (remRounded <= len) len = remRounded;                                   // finish it off
+      else if (remRounded - len < MIN_SESSION && remRounded <= room) len = remRounded; // absorb a tiny leftover
+      else if (best.rem - len > 0 && best.rem - len < MIN_SESSION && len - MIN_SESSION >= MIN_SESSION) len -= MIN_SESSION; // leave a usable chunk
+      const sMin = t - dn * 1440;
+      sessions.push({ id: `${best.t.id}@${t}`, taskId: best.t.id, abs: t, date: ymd(fromDayNum(dn)), start: sMin, end: sMin + len });
+      best.rem -= len;
+      best.perDay[dn] = (best.perDay[dn] || 0) + 1;
+      t += len + S.breakMin;
+    }
+  }
+
+  // name the sessions so each one has a clear purpose
+  sessions.sort((a, b) => a.abs - b.abs);
+  const byTask = {};
+  for (const s of sessions) (byTask[s.taskId] ||= []).push(s);
+  for (const [id, list] of Object.entries(byTask)) {
+    const tk = task(id), n = list.length;
+    list.forEach((s, i) => {
+      const last = i === n - 1, part = n > 1 ? ` · ${i + 1}/${n}` : '';
+      s.final = last;
+      if (tk.type === 'exam') s.label = last ? 'Practice test + final review' : (i === n - 2 && n > 2 ? 'Active recall + weak spots' + part : 'Review' + part);
+      else if (tk.type === 'quiz') s.label = last ? 'Self-quiz' : 'Quiz prep' + part;
+      else s.label = last ? 'Finish + submit' : (i === 0 ? 'Kick-off: outline & plan' + part : 'Work session' + part);
+    });
+  }
+
+  const risk = {};
+  for (const j of jobs) if (j.rem > 0) risk[j.t.id] = j.rem;
+  return { sessions, risk, overdue };
+}
+
+/* =========================================================
+   Rendering
+   ========================================================= */
+function render() {
+  flexCache.clear();
+  plan = schedule();
+  $$('#viewSeg button').forEach(b => b.classList.toggle('on', b.dataset.view === ui.mode));
+  renderBanner();
+  renderNext();
+  renderToday();
+  renderGoals();
+  renderDeadlines();
+  renderStats();
+  if (ui.mode === 'week') renderWeek(); else renderMonth();
+}
+
+function renderBanner() {
+  const el = $('#banner');
+  const riskIds = Object.keys(plan.risk);
+  let html = '';
+  // start of a new week: nudge to set goals
+  const wk = weekKey(new Date());
+  const hasGoals = goalTargets().some(g => goalLines(wk, g.id).length);
+  if (!hasGoals && !state.goalsDismissed?.[wk] && (state.courses.length || state.tasks.some(t => t.type === 'research'))) {
+    html += `<div class="banner goal"><span>🎯 New week! What do you want to get done? Set your goals and they'll show up inside your study boxes.</span><span class="grow"></span>
+      <button class="ghost sm" data-act="dismissGoals">Not now</button><button class="primary sm" data-act="goals">Set this week's goals</button></div>`;
+  }
+  if (state.demo) {
+    html += `<div class="banner"><span>👋 You're looking at sample data so you can see how it works.</span><span class="grow"></span>
+      <button class="ghost sm" data-act="startFresh">Start fresh with my own</button></div>`;
+  } else if (riskIds.length) {
+    const short = riskIds.reduce((a, id) => a + plan.risk[id], 0);
+    html += `<div class="banner warn"><span>⚠ Not enough free time to fully prepare for ${riskIds.length} deadline${riskIds.length > 1 ? 's' : ''}. You're ${dur(short)} short.</span>
+      <span class="grow"></span><button class="ghost sm" data-act="avail">Add free time</button></div>`;
+  }
+  el.innerHTML = html;
+}
+
+function renderGoals() {
+  const wk = weekKey(new Date());
+  const groups = goalTargets().map(g => ({ ...g, lines: goalLines(wk, g.id) })).filter(g => g.lines.length);
+  const total = groups.reduce((a, g) => a + g.lines.length, 0);
+  const done = groups.reduce((a, g) => a + g.lines.filter(l => goalDone(wk, g.id, l)).length, 0);
+  $('#goalsHead').textContent = total ? `${done}/${total} done` : '';
+  $('#goalsList').innerHTML = groups.length ? groups.map(g => `<div class="ggroup" style="--c:${g.color}">
+      <div class="gname"><i></i>${esc(g.name)}</div>
+      ${g.lines.map(l => {
+        const d = goalDone(wk, g.id, l);
+        return `<div class="gline ${d ? 'done' : ''}" data-act="toggleGoal" data-gid="${g.id}" data-line="${esc(l)}"><span class="ck">${d ? '✓' : ''}</span><span>${esc(l)}</span></div>`;
+      }).join('')}</div>`).join('')
+    : `<div class="empty">No goals set for this week yet.</div><button class="ghost sm" data-act="goals" style="margin-top:6px">🎯 Set goals</button>`;
+}
+
+function renderNext() {
+  const el = $('#nextCard'), now = nowAbs();
+  const s = plan.sessions.find(x => x.abs - x.start + x.end > now);
+  if (!s) {
+    el.style.setProperty('--c', '#34e0a1');
+    const anyTasks = state.tasks.some(t => !t.done && isDeadline(t));
+    el.innerHTML = `<div class="eyebrow">Up next</div><h4>${anyTasks ? 'Nothing scheduled' : 'All caught up ✨'}</h4>
+      <div class="sub">${anyTasks ? 'Add free time so the planner can fit your work in.' : 'Add a deadline and your study plan appears here.'}</div>
+      <div class="row" style="margin-top:12px"><button class="primary" data-act="${anyTasks ? 'avail' : 'add'}">${anyTasks ? 'Set free time' : '+ New deadline'}</button></div>`;
+    return;
+  }
+  const tk = task(s.taskId), c = course(tk.courseId);
+  const live = s.abs <= now;
+  const delta = live ? (s.abs - s.start + s.end) - now : s.abs - now;
+  const pct = Math.round(taskProgress(tk) * 100);
+  el.style.setProperty('--c', c.color);
+  el.innerHTML = `
+    <div class="eyebrow">${live ? '● In progress' : 'Up next'} · ${esc(c.name)}</div>
+    <h4>${esc(tk.title)}</h4>
+    <div class="sub">${esc(s.label)}</div>
+    <div class="count">${live ? dur(delta) : countdown(delta)}<small>${live ? 'left in session' : ''}</small></div>
+    <div class="sub sm">${s.date === todayStr() ? 'Today' : prettyDate(s.date)} · ${fmt(s.start)} – ${fmt(s.end)}</div>
+    <div class="bar" title="${pct}% of ${tk.title} done"><i style="width:${pct}%"></i></div>
+    <div class="row"><button class="primary" data-act="doneS" data-id="${s.id}">✓ Mark done</button>
+      <button class="ghost" data-act="skipS" data-id="${s.id}">Can't make it</button></div>`;
+}
+
+function countdown(m) {
+  if (m < 60) return `in ${m}m`;
+  if (m < 1440) return `in ${Math.floor(m / 60)}h ${m % 60}m`;
+  const d = Math.floor(m / 1440);
+  return `in ${d} day${d > 1 ? 's' : ''}`;
+}
+
+function renderToday() {
+  const key = todayStr(), d = new Date();
+  $('#todayDate').textContent = `${DOW_LONG[d.getDay()]}, ${MON[d.getMonth()]} ${d.getDate()}`;
+  const classes = [...meetingsOn(key), ...occurrencesOn(key).map(o => ({ occ: o, start: o.start, end: o.end }))];
+  const items = [
+    ...state.log.filter(l => l.date === key).map(l => ({ done: true, id: l.id, taskId: l.taskId, start: toMin(l.start), end: toMin(l.end), label: 'Completed' })),
+    ...plan.sessions.filter(s => s.date === key).map(s => ({ done: false, ...s })),
+  ];
+  const specials = specialsOn(key).filter(o => o.allDay).map(o => `<div class="ti special" style="--c:${specialColor(o.t)}" data-task="${o.t.id}">
+    <div class="sw"></div><div class="tt"><b>${esc(o.t.title)}</b><span>Special date · all day${o.t.notes ? ' · ' + esc(o.t.notes) : ''}</span></div>
+    <div class="ck cl">✧</div></div>`).join('');
+  if (!items.length && !classes.length) {
+    $('#todayList').innerHTML = specials + (specials ? '' : `<div class="empty">${state.blocked.includes(key) ? 'Day off. Rest up 🌙' : 'No classes or study sessions today.'}</div>`);
+    return;
+  }
+  const total = items.reduce((a, i) => a + i.end - i.start, 0), doneM = items.filter(i => i.done).reduce((a, i) => a + i.end - i.start, 0);
+  const all = [...items, ...classes.map(x => ({ cls: x }))].sort((a, b) => (a.cls ? a.cls.start : a.start) - (b.cls ? b.cls.start : b.start));
+  let prevStudyEnd = null;
+  $('#todayList').innerHTML = specials + all.map(i => {
+    if (!i.cls) {
+      const gap = prevStudyEnd == null ? -1 : i.start - prevStudyEnd;
+      prevStudyEnd = i.end;
+      if (gap > 0 && gap <= 30) return `<div class="ti brkrow"><span>☕ Break · ${gap}m</span></div>` + todayItem(i);
+      return todayItem(i);
+    }
+    prevStudyEnd = null;
+    if (i.cls.occ) {
+      const o = i.cls.occ, t = o.t, col = t.courseId ? course(t.courseId).color : TYPES[t.type].color;
+      return `<div class="ti cls" style="--c:${col}" data-occ="${t.id}|${o.nat}">
+        <div class="sw"></div><div class="tt"><b>${esc(t.title)}</b><span>${fmt(o.start)} – ${fmt(o.end)} · ${TYPES[t.type].label}</span></div>
+        <div class="ck cl">${TYPES[t.type].icon}</div></div>`;
+    }
+    const { c, m, start, end } = i.cls;
+    return `<div class="ti cls" style="--c:${c.color}" data-cls="${c.id}|${m.id}|${key}">
+      <div class="sw"></div><div class="tt"><b>${esc(c.name || 'Class')}</b><span>${fmt(start)} – ${fmt(end)} · ${esc(m.kind)}${m.place ? ' · ' + esc(m.place) : ''}</span></div>
+      <div class="ck cl">🎓</div></div>`;
+  }).join('') + (total ? `<div class="sm muted" style="padding:6px 4px 0">${dur(doneM)} of ${dur(total)} study done today</div>` : '');
+}
+
+function todayItem(i) {
+  const tk = task(i.taskId) || { title: '(deleted)', courseId: '' }, c = course(tk.courseId);
+  return `<div class="ti ${i.done ? 'done' : ''}" style="--c:${c.color}" ${i.done ? `data-log="${i.id}"` : `data-sid="${i.id}"`}>
+    <div class="sw"></div><div class="tt"><b>${esc(tk.title)}</b><span>${fmt(i.start)} – ${fmt(i.end)} · ${esc(i.label)}</span></div>
+    <div class="ck">${i.done ? '✓' : ''}</div></div>`;
+}
+
+function ring(p, color, label) {
+  const r = 16, C = 2 * Math.PI * r;
+  return `<div class="ring"><svg width="40" height="40" viewBox="0 0 40 40">
+    <circle cx="20" cy="20" r="${r}" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="4"/>
+    <circle cx="20" cy="20" r="${r}" fill="none" stroke="${color}" stroke-width="4" stroke-linecap="round"
+      stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - p)}" style="filter:drop-shadow(0 0 4px ${color});transition:stroke-dashoffset .6s"/></svg>
+    <b>${label}</b></div>`;
+}
+
+/* How urgent is a deadline? (calendar days until its due date)
+   today  → due today or overdue            (red)
+   soon   → assignment/quiz/exam due tomorrow,
+            project due within 2 days        (orange)
+   week   → due within 7 days               (light blue)
+   later  → further out                     (green)            */
+function urgency(t) {
+  if (t.done) return 'done';
+  const days = dayNum(t.due) - dayNum(todayStr());
+  if (days <= 0) return 'today';
+  if (days <= (t.type === 'project' ? 2 : 1)) return 'soon';
+  return days <= 7 ? 'week' : 'later';
+}
+function urgencyLabel(t) {
+  const u = urgency(t), days = dayNum(t.due) - dayNum(todayStr()), work = isWork(t.type);
+  if (u === 'today') return dueAbs(t) <= nowAbs() ? 'OVERDUE' : work ? 'SUBMIT TODAY' : `${TYPES[t.type].label.toUpperCase()} TODAY`;
+  if (u === 'soon') return days === 1 ? (work ? 'DUE TOMORROW' : `${TYPES[t.type].label.toUpperCase()} TOMORROW`) : `DUE IN ${days} DAYS`;
+  return '';
+}
+
+function renderDeadlines() {
+  const now = nowAbs();
+  const active = state.tasks.filter(t => !t.done && isDeadline(t)).sort((a, b) => dueAbs(a) - dueAbs(b));
+  const done = state.tasks.filter(t => t.done && isDeadline(t));
+  if (!active.length && !done.length) {
+    $('#deadlines').innerHTML = `<div class="empty">No deadlines yet. Add an assignment, quiz or exam.</div>`;
+    return;
+  }
+  const row = t => {
+    const c = course(t.courseId), p = taskProgress(t), left = dueAbs(t) - now;
+    const days = Math.floor(left / 1440);
+    let big, cls = '';
+    if (t.done) big = '✓';
+    else if (left <= 0) { big = 'Due'; cls = 'hot'; }
+    else if (left < 1440) { big = `${Math.max(1, Math.floor(left / 60))}h`; cls = 'hot'; }
+    else { big = `${days}d`; cls = days <= 2 ? 'hot' : days <= 5 ? 'warm' : ''; }
+    const tag = plan.overdue.includes(t.id) ? `<span class="tag over">overdue</span>`
+      : plan.risk[t.id] ? `<span class="tag risk" title="Not enough free time before this is due">${dur(plan.risk[t.id])} short</span>` : '';
+    const u = urgency(t), lab = urgencyLabel(t);
+    return `<div class="dli u-${u}" data-task="${t.id}">${ring(p, c.color, Math.round(p * 100) + '%')}
+      <div class="info">${lab ? `<i class="upill">${lab}</i>` : ''}<b>${TYPES[t.type].icon} ${esc(t.title)}</b><span>${esc(c.name)} · ${TYPES[t.type].label}${tag}</span></div>
+      <div class="when"><b class="${cls}">${big}</b>${DOW[parse(t.due).getDay()]} ${fmt(toMin(t.dueTime))}</div></div>`;
+  };
+  $('#deadlines').innerHTML = (active.map(row).join('') || `<div class="empty">Everything's done. Nice work!</div>`)
+    + (done.length ? `<div class="donecount" data-act="toggleShowDone">${ui.showDone ? '▾' : '▸'} ${done.length} completed</div>` : '')
+    + (ui.showDone ? done.map(row).join('') : '');
+}
+
+function renderStats() {
+  const ws = startOfWeek(new Date()), today = todayStr();
+  const days = [...Array(7)].map((_, i) => ymd(addDays(ws, i)));
+  const doneBy = {}, planBy = {};
+  for (const l of state.log) doneBy[l.date] = (doneBy[l.date] || 0) + toMin(l.end) - toMin(l.start);
+  for (const s of plan.sessions) planBy[s.date] = (planBy[s.date] || 0) + s.end - s.start;
+  const wkDone = days.reduce((a, d) => a + (doneBy[d] || 0), 0);
+  const wkPlan = days.reduce((a, d) => a + (planBy[d] || 0), 0);
+  // streak: consecutive days with a completed session, ending today (or yesterday)
+  let streak = 0, d = new Date();
+  if (!doneBy[ymd(d)]) d = addDays(d, -1);
+  while (doneBy[ymd(d)]) { streak++; d = addDays(d, -1); }
+  const max = Math.max(60, ...days.map(k => (doneBy[k] || 0) + (planBy[k] || 0)));
+  $('#stats').innerHTML = `
+    <div class="card-h"><h3>This week</h3></div>
+    <div class="stat-tiles">
+      <div class="tile"><b>${hrs(wkDone)}</b><span>studied</span></div>
+      <div class="tile"><b>${hrs(wkPlan)}</b><span>to go</span></div>
+      <div class="tile"><b>${streak}🔥</b><span>day streak</span></div>
+    </div>
+    <div class="bars">${days.map(k => `<div class="bcol" title="${prettyDate(k)}: ${dur(doneBy[k] || 0)} done, ${dur(planBy[k] || 0)} planned">
+      <i class="d" style="height:${(doneBy[k] || 0) / max * 100}%"></i><i class="p" style="height:${(planBy[k] || 0) / max * 100}%"></i></div>`).join('')}</div>
+    <div class="blabels">${days.map(k => `<span class="${k === today ? 't' : ''}">${DOW[parse(k).getDay()][0]}</span>`).join('')}</div>
+    <div class="legend"><span><i style="background:#34e0a1"></i>Done</span><span><i style="background:linear-gradient(90deg,#8b5cf6,#22d3ee)"></i>Planned</span></div>`;
+}
+
+function hourRange() {
+  let lo = 24, hi = 0;
+  const all = [...Object.values(state.availability).flat(), ...state.courses.flatMap(c => c.meetings || []), ...state.tasks.filter(t => isTimed(t.type) && !t.allDay)];
+  for (const w of all) {
+    if (toMin(w.end) <= toMin(w.start)) continue;
+    lo = Math.min(lo, Math.floor(toMin(w.start) / 60));
+    hi = Math.max(hi, Math.ceil(toMin(w.end) / 60));
+  }
+  if (lo > hi) { lo = 9; hi = 21; }
+  return { H0: Math.max(0, Math.min(lo - 1, 8)), H1: Math.min(24, Math.max(hi + 1, 22)) };
+}
+
+function renderWeek() {
+  const ws = startOfWeek(ui.anchor), days = [...Array(7)].map((_, i) => addDays(ws, i));
+  const { H0, H1 } = hourRange(), height = (H1 - H0) * 60 * PPM;
+  const y = m => (clamp(m, H0 * 60, H1 * 60) - H0 * 60) * PPM;
+  const tk = todayStr(), now = new Date(), nowM = now.getHours() * 60 + now.getMinutes();
+  const e = days[6];
+  $('#rangeLabel').textContent = ws.getMonth() === e.getMonth()
+    ? `${MON_LONG[ws.getMonth()]} ${ws.getDate()} – ${e.getDate()}, ${e.getFullYear()}`
+    : `${MON[ws.getMonth()]} ${ws.getDate()} – ${MON[e.getMonth()]} ${e.getDate()}, ${e.getFullYear()}`;
+
+  const head = days.map(d => {
+    const key = ymd(d), blocked = state.blocked.includes(key);
+    const free = freeOn(key).reduce((a, [s, e]) => a + e - s, 0);
+    const sp = specialsOn(key).length;
+    return `<div class="dh ${key === tk ? 'today' : ''} ${key < tk ? 'past' : ''} ${blocked ? 'blocked' : ''} ${sp ? 'special' : ''}" data-act="toggleDay" data-day="${key}"
+      title="${blocked ? 'Day off. Click to make it a study day again' : 'Click to mark as a day off'}">
+      <span class="dow">${DOW[d.getDay()]}</span><span class="dnum">${d.getDate()}</span>
+      <span class="dmeta">${blocked ? '☾ day off' : free ? hrs(free) + ' free' : 'no free time'}</span></div>`;
+  }).join('');
+
+  const allday = days.map(d => {
+    const key = ymd(d);
+    const unfit = flexOn(key).unfit.map(t => `<div class="chip unfit" style="--c:#ff5d7a" data-task="${t.id}" title="Not enough open time between ${fmt(toMin(t.winStart))} and ${fmt(toMin(t.winEnd))} for ${dur(t.mins)} of ${esc(t.title)}">⚠ No room: ${esc(t.title)}</div>`);
+    return `<div class="ad">${specialsOn(key).map(specialChip).join('')}${state.tasks.filter(t => t.due === key && isDeadline(t)).map(t => chip(t)).join('')}${unfit.join('')}</div>`;
+  }).join('');
+
+  let times = '';
+  for (let h = H0 + 1; h < H1; h++) times += `<span style="top:${(h - H0) * 60 * PPM}px">${fmt(h * 60)}</span>`;
+  let lines = '';
+  for (let h = H0 + 1; h < H1; h++) lines += `<div class="hline" style="top:${(h - H0) * 60 * PPM}px"></div>`;
+
+  const cols = days.map(d => {
+    const key = ymd(d), blocked = state.blocked.includes(key);
+    let html = lines;
+    if (!blocked) for (const w of state.availability[d.getDay()] || []) {
+      const s = toMin(w.start), en = toMin(w.end);
+      if (en > s) html += `<div class="band" style="top:${y(s)}px;height:${y(en) - y(s)}px"></div>`;
+    }
+    // everything that takes up time on this day; overlapping ones get laid out side by side
+    const items = [];
+    for (const x of meetingsOn(key)) items.push({ s: x.start, e: x.end, r: st => {
+      const h = y(x.end) - y(x.start) - 3;
+      return `<div class="blk class ${h < 46 ? 'compact' : ''}" data-cls="${x.c.id}|${x.m.id}|${key}" style="--c:${x.c.color};top:${y(x.start) + 1}px;height:${h}px;${st}">
+        <div class="b-course">${esc(x.m.kind)}${x.m.place ? ' · ' + esc(x.m.place) : ''}</div><div class="b-title">${esc(x.c.name || 'Class')}</div>
+        <div class="b-time">${fmt(x.start)} – ${fmt(x.end)}</div></div>`;
+    } });
+    for (const o of occurrencesOn(key)) items.push({ s: o.start, e: o.end, r: st => occBlock(o, key, y, st) });
+    for (const l of state.log.filter(l => l.date === key)) {
+      const t = task(l.taskId); if (!t) continue;
+      const s = toMin(l.start), e = toMin(l.end);
+      items.push({ s, e, r: st => block({ cls: 'done', attr: `data-log="${l.id}" data-drag="log" data-dur="${e - s}"`, t, start: s, end: e, label: 'Done', goal: goalsFor(key, [t.courseId]) }, y, st) });
+    }
+    for (const s of plan.sessions.filter(s => s.date === key)) {
+      const t = task(s.taskId);
+      items.push({ s: s.start, e: s.end, r: st => block({ cls: (s.final ? 'final ' : '') + (s.pinned ? 'pinned' : ''), attr: `data-sid="${s.id}" data-drag="sid" data-dur="${s.end - s.start}"`, t, start: s.start, end: s.end, label: s.label, goal: goalsFor(key, [t.courseId]) }, y, st) });
+    }
+    // "Break" boxes in the gaps between back-to-back study sessions
+    const study = [
+      ...state.log.filter(l => l.date === key).map(l => [toMin(l.start), toMin(l.end)]),
+      ...plan.sessions.filter(s => s.date === key).map(s => [s.start, s.end]),
+    ].sort((a, b) => a[0] - b[0]);
+    for (let i = 1; i < study.length; i++) {
+      const gap = study[i][0] - study[i - 1][1];
+      if (gap > 0 && gap <= 30) html += `<div class="brk" style="top:${y(study[i - 1][1])}px;height:${y(study[i][0]) - y(study[i - 1][1])}px"><span>☕ Break · ${gap}m</span></div>`;
+    }
+    // big DUE / QUIZ / EXAM boxes
+    for (const t of state.tasks.filter(t => t.due === key && isDeadline(t))) {
+      const c = course(t.courseId), dm = toMin(t.dueTime), yy = y(dm), boxH = 58;
+      const work = isWork(t.type);
+      const word = t.done ? 'DONE ✓' : work ? 'DUE' : TYPES[t.type].label.toUpperCase();
+      const left = dueAbs(t) - nowAbs(), soon = !t.done && left > 0 && left < 1440;
+      // hand-ins end at the due time; quizzes/exams start at their time
+      const top = work ? Math.max(0, yy - boxH) : Math.max(0, Math.min(yy, height - boxH));
+      const sMin = H0 * 60 + top / PPM;
+      items.push({ s: sMin, e: sMin + boxH / PPM, r: st => `<div class="duebox u-${urgency(t)} ${t.done ? 'done' : ''} ${soon ? 'soon' : ''}" data-task="${t.id}" style="--c:${c.color};top:${top}px;height:${boxH}px;${st}"
+        title="${esc(t.title)} · ${TYPES[t.type].label} · ${fmt(dm)}">
+        <div class="dw">${word}</div><div class="dt">${esc(t.title)}</div><div class="dtm">${work ? 'by' : 'at'} ${fmt(dm)}</div></div>` });
+      if (!t.done) html += `<div class="dl" style="--c:${c.color};top:${yy}px"></div>`;
+    }
+    for (const it of layoutLanes(items)) {
+      const st = it.n > 1
+        ? `left:calc(4px + (100% - 8px) * ${it.lane} / ${it.n});width:calc((100% - 8px) / ${it.n} - 2px);right:auto`
+        : '';
+      html += it.r(st);
+    }
+    if (key === tk && nowM >= H0 * 60 && nowM <= H1 * 60) html += `<div class="now" style="top:${y(nowM)}px"></div>`;
+    return `<div class="col ${key === tk ? 'today' : ''} ${blocked ? 'blocked' : ''}" data-day="${key}" style="height:${height}px">${html}</div>`;
+  }).join('');
+  ui.geom = { H0, H1 };
+
+  const prevScroll = $('.wk-body')?.scrollTop;
+  $('#view').innerHTML = `
+    <div class="wk-grid wk-head"><div></div>${head}</div>
+    <div class="wk-grid wk-allday"><div class="gutter">due<br>&amp; dates</div>${allday}</div>
+    <div class="wk-body"><div class="wk-grid"><div class="times" style="height:${height}px">${times}</div>${cols}</div></div>`;
+  const body = $('.wk-body');
+  if (ui.scrolled && prevScroll != null) body.scrollTop = prevScroll;
+  else {
+    const first = Math.min(...Object.values(state.availability).flat().map(w => toMin(w.start)),
+      ...state.courses.flatMap(c => c.meetings || []).filter(m => m.days.length).map(m => toMin(m.start)), 24 * 60);
+    body.scrollTop = Math.max(0, y(first < 1440 ? first : nowM) - 40);
+    ui.scrolled = true;
+  }
+}
+
+function chip(t) {
+  const c = course(t.courseId);
+  return `<div class="chip ${t.type} u-${urgency(t)} ${t.done ? 'done' : ''}" style="--c:${c.color}" data-task="${t.id}" title="${esc(t.title)} · due ${fmt(toMin(t.dueTime))}${urgencyLabel(t) ? ' · ' + urgencyLabel(t) : ''}">
+    ${isWork(t.type) && !t.done ? '<b class="duetag">DUE</b>' : `<span class="ic">${TYPES[t.type].icon}</span>`}${esc(t.title)}</div>`;
+}
+
+// Overlapping items share the column: each cluster of overlaps is split into lanes
+function layoutLanes(items) {
+  items.sort((a, b) => a.s - b.s || b.e - a.e);
+  let cluster = [], lanes = [], clusterEnd = -Infinity;
+  const flush = () => { for (const it of cluster) it.n = lanes.length; cluster = []; lanes = []; };
+  for (const it of items) {
+    if (it.s >= clusterEnd) { flush(); clusterEnd = -Infinity; }
+    let lane = lanes.findIndex(end => end <= it.s);
+    if (lane < 0) { lane = lanes.length; lanes.push(it.e); } else lanes[lane] = it.e;
+    it.lane = lane;
+    cluster.push(it);
+    clusterEnd = Math.max(clusterEnd, it.e);
+  }
+  flush();
+  return items;
+}
+
+function block({ cls, attr, t, start, end, label, goal }, y, st = '') {
+  const c = course(t.courseId), h = y(end) - y(start) - 3;
+  const compact = h < 46;
+  return `<div class="blk ${cls} ${compact ? 'compact' : ''}" ${attr} style="--c:${c.color};top:${y(start) + 1}px;height:${h}px;${st}">
+    <div class="b-course">${esc(c.name)}</div><div class="b-title">${esc(t.title)}</div>
+    <div class="b-time">${fmt(start)} – ${fmt(end)} · ${esc(label)}</div>${goalHtml(goal, h)}</div>`;
+}
+
+function occBlock(o, key, y, st = '') {
+  const t = o.t, h = y(o.end) - y(o.start) - 3;
+  const color = t.courseId ? course(t.courseId).color : TYPES[t.type].color;
+  const goal = t.type === 'research' ? goalsFor(key, [t.id, t.courseId]) : null;
+  return `<div class="blk occ ${t.type} ${h < 46 ? 'compact' : ''}" data-occ="${t.id}|${o.nat}" data-drag="occ" data-dur="${o.end - o.start}"
+    style="--c:${color};top:${y(o.start) + 1}px;height:${h}px;${st}">
+    <div class="b-course">${TYPES[t.type].label}${t.courseId ? ' · ' + esc(course(t.courseId).name) : ''}</div>
+    <div class="b-title">${esc(t.title)}</div>
+    <div class="b-time">${fmt(o.start)} – ${fmt(o.end)}${o.flex ? ' · ✨ auto' : ''}${t.notes && t.type !== 'research' ? ' · ' + esc(t.notes) : ''}</div>${goalHtml(goal, h)}</div>`;
+}
+
+function renderMonth() {
+  const a = ui.anchor, first = new Date(a.getFullYear(), a.getMonth(), 1), start = startOfWeek(first);
+  $('#rangeLabel').textContent = `${MON_LONG[a.getMonth()]} ${a.getFullYear()}`;
+  const tk = todayStr();
+  const doneBy = {}, planBy = {};
+  for (const l of state.log) doneBy[l.date] = (doneBy[l.date] || 0) + toMin(l.end) - toMin(l.start);
+  for (const s of plan.sessions) planBy[s.date] = (planBy[s.date] || 0) + s.end - s.start;
+  const cells = [...Array(42)].map((_, i) => {
+    const d = addDays(start, i), key = ymd(d);
+    const dm = doneBy[key] || 0, pm = planBy[key] || 0, tot = dm + pm;
+    const dues = [
+      ...specialsOn(key).map(specialChip),
+      ...state.tasks.filter(t => t.due === key && isDeadline(t)).map(chip),
+      ...occurrencesOn(key).filter(o => o.t.type === 'event').map(o => `<div class="chip" style="--c:${o.t.courseId ? course(o.t.courseId).color : TYPES.event.color}" data-task="${o.t.id}">
+        <span class="ic">${TYPES.event.icon}</span>${fmt(o.start)} ${esc(o.t.title)}</div>`),
+    ];
+    return `<div class="mc ${d.getMonth() !== a.getMonth() ? 'out' : ''} ${key === tk ? 'today' : ''} ${state.blocked.includes(key) ? 'blocked' : ''}" data-act="gotoWeek" data-day="${key}">
+      <div class="mn"><b>${d.getDate()}</b><span class="mins">${tot ? hrs(tot) : ''}</span></div>
+      ${tot ? `<div class="heat"><i style="width:${Math.min(100, dm / 240 * 100)}%;background:#34e0a1"></i><i style="width:${Math.min(100 - Math.min(100, dm / 240 * 100), pm / 240 * 100)}%;background:linear-gradient(90deg,#8b5cf6,#22d3ee)"></i></div>` : ''}
+      ${dues.slice(0, 3).join('')}${dues.length > 3 ? `<span class="mins">+${dues.length - 3} more</span>` : ''}
+    </div>`;
+  }).join('');
+  $('#view').innerHTML = `<div class="mo-head">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => `<div>${d}</div>`).join('')}</div><div class="mo">${cells}</div>`;
+}
+
+/* =========================================================
+   Popover (click a study block)
+   ========================================================= */
+function showPop(target) {
+  const pop = $('#pop');
+  let html, color;
+  if (target.dataset.cls) {
+    const [cid, mid, key] = target.dataset.cls.split('|');
+    const c = state.courses.find(c => c.id === cid), m = c?.meetings.find(m => m.id === mid); if (!m) return;
+    const nextDue = state.tasks.filter(t => t.courseId === cid && !t.done && dueAbs(t) > nowAbs()).sort((a, b) => dueAbs(a) - dueAbs(b))[0];
+    color = c.color;
+    html = `<div class="ph"><i></i>Class · ${esc(m.kind)}</div><h4>${esc(c.name || 'Class')}</h4>
+      <p class="muted">${prettyDate(key)} · ${fmt(toMin(m.start))} – ${fmt(toMin(m.end))}</p>
+      ${m.place ? `<p>📍 ${esc(m.place)}</p>` : ''}
+      <p class="muted">Every ${m.days.slice().sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map(d => DOW[d]).join(', ')}</p>
+      ${nextDue ? `<p style="margin-top:8px">Next up for this course: <b>${esc(nextDue.title)}</b>, due ${prettyDate(nextDue.due)}</p>` : ''}
+      <div class="pa"><button class="ghost" data-act="courses">Edit class times</button>
+      ${nextDue ? `<button class="ghost" data-act="openTask" data-task="${nextDue.id}">Open ${TYPES[nextDue.type].label.toLowerCase()}</button>` : ''}</div>`;
+  } else if (target.dataset.occ) {
+    const [tid, nat] = target.dataset.occ.split('|');
+    const t = task(tid); if (!t) return;
+    const fp = isFlex(t) && !t.ov?.[nat] ? flexOn(nat).placed.find(p => p.t === t) : null;
+    const o = t.ov?.[nat] && !t.ov[nat].skip ? t.ov[nat] : fp ? { date: nat, start: hm(fp.start), end: hm(fp.end) } : { date: nat, start: t.start, end: t.end };
+    const rep = t.repeat?.length ? DAY_ORDER.filter(([d]) => t.repeat.includes(d)).map(([d]) => DOW[d]).join(', ') : '';
+    const span = multiDay(t) ? `Every day, ${prettyDate(t.due)} – ${prettyDate(t.thru)}${t.ov?.[nat] ? ' · this one was moved' : ''}` : '';
+    color = t.courseId ? course(t.courseId).color : TYPES[t.type].color;
+    html = `<div class="ph"><i></i>${TYPES[t.type].label}${t.courseId ? ' · ' + esc(course(t.courseId).name) : ''}</div><h4>${esc(t.title)}</h4>
+      <p class="muted">${prettyDate(o.date)} · ${fmt(toMin(o.start))} – ${fmt(toMin(o.end))}</p>
+      ${rep ? `<p class="muted">${isFlex(t) ? `${dur(t.mins)} every` : 'Every'} ${rep}${t.until ? ` until ${prettyDate(t.until)}` : ''}${t.ov?.[nat] ? ' · this one was moved' : ''}</p>` : ''}
+      ${span ? `<p class="muted">${span}</p>` : ''}
+      ${fp ? `<p class="muted">✨ Auto-placed in an open gap. It shifts if something else takes this time.</p>` : ''}
+      ${t.notes ? `<p style="margin-top:8px">📝 ${esc(t.notes)}</p>` : ''}
+      ${popGoals(o.date, t.type === 'research' ? [t.id, t.courseId] : [])}
+      <div class="pa"><button class="ghost" data-act="openTask" data-task="${t.id}">Edit</button>
+        ${rep || span ? `<button class="ghost" data-act="skipOcc" data-occ="${t.id}|${nat}">Skip this one</button>` : ''}
+        ${t.ov?.[nat] ? `<button class="ghost" data-act="resetOcc" data-occ="${t.id}|${nat}">${isFlex(t) ? 'Auto-place again' : 'Put back'}</button>` : ''}</div>
+      <p class="hint" style="margin-top:8px">Tip: drag the box to move it.</p>`;
+  } else if (target.dataset.sid) {
+    const s = plan.sessions.find(x => x.id === target.dataset.sid); if (!s) return;
+    const t = task(s.taskId), c = course(t.courseId), left = Math.max(0, taskTotal(t) - loggedMin(t.id));
+    color = c.color;
+    html = `<div class="ph"><i></i>${esc(c.name)} · ${TYPES[t.type].label}${s.pinned ? ' · 📌 pinned' : ''}</div><h4>${esc(t.title)}</h4>
+      <p>${esc(s.label)}</p>
+      <p class="muted">${prettyDate(s.date)} · ${fmt(s.start)} – ${fmt(s.end)} (${dur(s.end - s.start)})</p>
+      <p class="muted">Due ${prettyDate(t.due)} at ${fmt(toMin(t.dueTime))} · ${dur(left)} of work left</p>
+      ${t.notes ? `<p style="margin-top:8px">📝 ${esc(t.notes)}</p>` : ''}
+      ${popGoals(s.date, [t.courseId])}
+      <div class="pa"><button class="primary" data-act="doneS" data-id="${s.id}">✓ Done</button>
+        <button class="ghost" data-act="skipS" data-id="${s.id}">Can't make it</button>
+        ${s.pinned ? `<button class="ghost" data-act="unpin" data-id="${s.id}">Unpin</button>` : ''}
+        <button class="ghost" data-act="openTask" data-task="${t.id}">Details</button></div>
+      <p class="hint" style="margin-top:8px">${s.pinned ? 'You placed this one. "Unpin" lets the planner choose the time again.' : 'Tip: drag the box to move it. It stays where you drop it.'}</p>`;
+  } else {
+    const l = state.log.find(x => x.id === target.dataset.log); if (!l) return;
+    const t = task(l.taskId), c = course(t?.courseId);
+    color = c.color;
+    html = `<div class="ph"><i></i>${esc(c.name)} · Completed</div><h4>${esc(t?.title || '(deleted)')}</h4>
+      <p class="muted">${prettyDate(l.date)} · ${fmt(toMin(l.start))} – ${fmt(toMin(l.end))}</p>
+      <p>Nice work. This counts toward your progress. ✓</p>
+      <div class="pa"><button class="ghost" data-act="undoLog" data-id="${l.id}">Undo</button>
+      ${t ? `<button class="ghost" data-act="openTask" data-task="${t.id}">Details</button>` : ''}</div>`;
+  }
+  pop.innerHTML = html;
+  pop.style.setProperty('--c', color);
+  pop.classList.remove('hidden');
+  const r = target.getBoundingClientRect(), pw = 300, ph = pop.offsetHeight;
+  let x = r.right + 10, yy = r.top;
+  if (x + pw > innerWidth - 10) x = r.left - pw - 10;
+  if (x < 10) x = clamp(r.left, 10, innerWidth - pw - 10);
+  yy = clamp(yy, 10, innerHeight - ph - 10);
+  pop.style.left = x + 'px'; pop.style.top = yy + 'px';
+}
+const hidePop = () => $('#pop').classList.add('hidden');
+function popGoals(dateKey, ids) {
+  const g = goalsFor(dateKey, ids); if (!g) return '';
+  return `<div class="pgoals"><b>🎯 This week's goals</b>${g.lines.map(l => `<div class="${goalDone(g.wk, g.id, l) ? 'done' : ''}">${goalDone(g.wk, g.id, l) ? '✓' : '○'} ${esc(l)}</div>`).join('')}</div>`;
+}
+
+/* =========================================================
+   Modals
+   ========================================================= */
+function openModal(html, wide) {
+  const card = $('#modalCard');
+  card.className = 'modal-card' + (wide ? ' wide' : '');
+  card.innerHTML = html;
+  $('#modal').classList.remove('hidden');
+  hidePop();
+  setTimeout(() => card.querySelector('input[autofocus], input[type=text]')?.focus({ preventScroll: true }), 30);
+}
+const closeModal = () => { $('#modal').classList.add('hidden'); render(); };
+
+const TYPE_COPY = {
+  deadline: { lead: "Tell me what's due and roughly how long it'll take. I'll find the time.", ph: 'e.g. Problem Set 5, Chapter 3 Quiz…' },
+  research: { lead: 'Block out time to work on your research. Pick days to repeat it every week. Study sessions plan around it, and your weekly research goals show up inside these boxes.', ph: 'e.g. Thesis research, Lab hours…' },
+  special: { lead: "Mark a special day: a birthday, game day, trip, holiday, career fair. It shows at the top of the day. Give it a time slot too if something is happening at a set time, and study sessions plan around that slot.", ph: "e.g. Mom's birthday, Career fair, Game day…" },
+  event: { lead: "Anything else on your plate: a shift, practice, appointment, club meeting. It goes on your calendar, and study sessions plan around it.", ph: 'e.g. Work shift, Dentist, Club meeting…' },
+};
+
+function taskModal(id, preset) {
+  const ex = id && task(id);
+  const type0 = preset || 'assignment';
+  const t = ex || {
+    title: '', courseId: isTimed(type0) ? '' : state.courses[0]?.id || '', type: type0,
+    due: isTimed(type0) ? todayStr() : ymd(addDays(new Date(), 7)), dueTime: '23:59', hours: TYPES[type0].hours || 3, notes: '',
+    start: '14:00', end: '16:00', repeat: [], until: '',
+  };
+  const done = ex ? loggedMin(ex.id) : 0;
+  openModal(`
+    <h2>${ex ? `Edit ${TYPES[t.type].label.toLowerCase()}` : 'Add to your calendar'}</h2>
+    <p class="lead" id="typeLead"></p>
+    <form id="taskForm" data-id="${ex ? ex.id : ''}">
+      <div class="types">${Object.entries(TYPES).map(([k, v]) => `<label><input type="radio" name="type" value="${k}" ${t.type === k ? 'checked' : ''}><span><em>${v.icon}</em>${v.label}</span></label>`).join('')}</div>
+      <div style="height:14px"></div>
+      <label>What is it?<input type="text" name="title" required autofocus value="${esc(t.title)}"></label>
+      <div class="row2">
+        <label>Course<select name="courseId">${state.courses.map(c => `<option value="${c.id}" ${c.id === t.courseId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}<option value="" ${!t.courseId ? 'selected' : ''}>No course</option></select></label>
+        <label>&nbsp;<button type="button" class="ghost" data-act="courses">Manage courses…</button></label>
+      </div>
+      <div class="row3">
+        <label><span id="dateLbl">Due date</span><input type="date" name="due" required value="${t.due}"></label>
+        <label class="dlOnly">Due time<input type="time" name="dueTime" value="${t.dueTime || '23:59'}"></label>
+        <label class="tmOnly fixedTime">Start<input type="time" name="start" value="${t.start || '14:00'}"></label>
+        <label class="tmOnly fixedTime">End<input type="time" name="end" value="${t.end || '16:00'}"></label>
+      </div>
+      <div class="fld resOnly">Timing
+        <div class="seg" id="timingSeg" style="align-self:flex-start"><button type="button" data-timing="flex">✨ Find time for me</button><button type="button" data-timing="fixed">Fixed time</button></div>
+        <div class="workrow flexOnly" style="margin-top:8px"><input type="number" name="flexHours" min="0.25" max="12" step="0.25" value="${(t.mins || 120) / 60}">
+          <span class="unit">hours each day, somewhere between</span><input type="time" name="winStart" value="${t.winStart || '08:00'}"><span class="unit">and</span><input type="time" name="winEnd" value="${t.winEnd || '22:00'}"></div>
+        <span class="hint flexOnly">On the days you pick below, I'll slot it into your free time so it never overlaps classes, events, other research or sessions you've placed. If your free time is full that day, I'll use any open gap in that range. Study sessions then plan around it.</span></div>
+      <div class="fld spOnly">When
+        <div class="workrow"><div class="seg" id="spSeg"><button type="button" data-sp="allday">☀ All day (reminder for the day)</button><button type="button" data-sp="timed">🕑 Set a time</button></div>
+          <span class="unit">lasts until</span><input type="date" name="thru" value="${t.thru || ''}" title="Optional: last day, for things that span several days"></div>
+        <span class="hint" id="spHint"></span></div>
+      <div class="fld tmOnly repOnly">Repeat every week on
+        <div class="workrow"><div class="days" id="repDays" style="--c:${TYPES.research.color}">${DAY_ORDER.map(([d, l]) => `<button type="button" data-rd="${d}" class="${t.repeat?.includes(d) ? 'on' : ''}" title="${DOW_LONG[d]}">${l}</button>`).join('')}</div>
+          <span class="unit">until</span><input type="date" name="until" value="${t.until || ''}" title="Optional last day"></div>
+        <span class="hint">Leave all days off for a one-time block. "Until" is optional. Dragging a repeating box moves just that one.</span></div>
+      <label id="studyFld">Study time needed <span class="hrsout" id="hrsOut">${clamp(t.hours || 0.5, 0.5, 30)}h</span>
+        <input type="range" name="hours" min="0.5" max="30" step="0.5" value="${clamp(t.hours || 0.5, 0.5, 30)}">
+        <span class="hint">${ex && done ? `You've logged ${dur(done)} so far. ` : ''}Tip: exams usually need 6–12h of spaced review; quizzes 1–3h.</span></label>
+      <div class="fld" id="workFld">Work session time
+        <div class="workrow"><input type="number" name="workHours" min="0" max="300" step="0.5" value="${t.hours}">
+          <span class="unit">hours total</span><span class="grow"></span>
+          ${[1, 2, 3, 5, 8, 12].map(h => `<button type="button" class="ghost sm" data-wh="${h}">${h}h</button>`).join('')}</div>
+        <span class="hint">${ex && done ? `You've logged ${dur(done)} so far. ` : ''}How long you expect it to take overall. I'll split it into work sessions in your free time. Enter 0 to just track the due date.</span></div>
+      <div class="fld">Remind me <span class="hint">Tap to pick one or more. Alerts pop up on your laptop and go to your iPhone via 📲 Phone.</span>
+        <div class="days remchips" id="remChips" style="--c:#22d3ee"></div></div>
+      <label>Notes<textarea name="notes" placeholder="Chapters, topics, requirements, where to be…">${esc(t.notes || '')}</textarea></label>
+      <div class="actions">
+        ${ex ? `<button type="button" class="ghost danger" data-act="delTask" data-task="${ex.id}">Delete</button>
+                ${isDeadline(ex) ? `<button type="button" class="ghost" data-act="toggleDone" data-task="${ex.id}">${ex.done ? 'Reopen' : '✓ Mark complete'}</button>` : ''}` : ''}
+        <span class="grow"></span>
+        <button type="button" class="ghost" data-act="close">Cancel</button>
+        <button class="primary" id="saveBtn">${ex ? 'Save' : 'Add to plan'}</button>
+      </div>
+    </form>`);
+  const f = $('#taskForm');
+  let touched = !!ex;
+  let rem = new Set(remindOf(t)), remCat = isTimed(t.type) ? 'timed' : 'deadline';
+  let timing = ex && ex.type === 'research' && !ex.flex ? 'fixed' : 'flex';
+  let spMode = ex && ex.type === 'special' && !ex.allDay ? 'timed' : 'allday';
+  let dateTouched = false;
+  f.due.addEventListener('input', () => { dateTouched = true; });
+  const drawRem = mode => {
+    const opts = mode === 'allday' ? [0, 1440, 2880, 10080] : mode ? [0, 5, 10, 15, 30, 60, 120, 1440] : [0, 60, 180, 720, 1440, 2880, 10080];
+    // switching all-day ↔ timed: drop picks that don't exist in the new list
+    const kept = [...rem].filter(m => opts.includes(m));
+    if (kept.length !== rem.size) rem = new Set(kept.length ? kept : [0]);
+    $('#remChips').innerHTML = opts.map(m => `<button type="button" data-rm="${m}" class="${rem.has(m) ? 'on' : ''}">${remLabel(m, mode)}</button>`).join('');
+  };
+  const syncType = () => {
+    const type = f.querySelector('input[name=type]:checked').value;
+    const work = isWork(type), timed = isTimed(type);
+    const cat = timed ? 'timed' : 'deadline';
+    if (cat !== remCat) {
+      rem = new Set(remDefault(timed ? type : 'deadline')); remCat = cat;
+      // new item, date not picked yet: blocks start today, deadlines default to a week out
+      if (!ex && !dateTouched) f.due.value = timed ? todayStr() : ymd(addDays(new Date(), 7));
+    }
+    const sp = type === 'special', allDay = sp && spMode === 'allday';
+    drawRem(allDay ? 'allday' : timed);
+    $$('.spOnly', f).forEach(el => el.classList.toggle('hidden', !sp));
+    $$('#spSeg button').forEach(b => b.classList.toggle('on', b.dataset.sp === spMode));
+    $('#spHint').textContent = allDay
+      ? 'Shows at the top of the day as a heads-up. It doesn\'t take any time, so study sessions still use your free time.'
+      : 'Shows at the top of the day and gets a time slot in the calendar. Study sessions plan around it.';
+    $('#studyFld').classList.toggle('hidden', work || timed);
+    $('#workFld').classList.toggle('hidden', !work);
+    const flex = type === 'research' && timing === 'flex';
+    $$('.dlOnly', f).forEach(el => el.classList.toggle('hidden', timed));
+    $$('.tmOnly', f).forEach(el => el.classList.toggle('hidden', !timed));
+    $$('.repOnly', f).forEach(el => el.classList.toggle('hidden', !timed || sp));
+    $$('.fixedTime', f).forEach(el => el.classList.toggle('hidden', !timed || flex || allDay));
+    $$('.resOnly', f).forEach(el => el.classList.toggle('hidden', type !== 'research'));
+    $$('.flexOnly', f).forEach(el => el.classList.toggle('hidden', !flex));
+    $$('#timingSeg button').forEach(b => b.classList.toggle('on', b.dataset.timing === timing));
+    const copy = TYPE_COPY[timed ? type : 'deadline'];
+    $('#typeLead').textContent = copy.lead;
+    f.title.placeholder = copy.ph;
+    $('#dateLbl').textContent = sp ? (f.thru.value ? 'First day' : 'Date') : timed ? 'Date (first day if repeating)' : 'Due date';
+    if (!ex) $('#saveBtn').textContent = timed ? 'Add to calendar' : 'Add to plan';
+  };
+  syncType();
+  f.thru.addEventListener('input', syncType);
+  f.hours.addEventListener('input', () => { touched = true; $('#hrsOut').textContent = f.hours.value + 'h'; });
+  f.workHours.addEventListener('input', () => { touched = true; });
+  f.addEventListener('click', e => {
+    const b = e.target.closest('[data-wh]');
+    if (b) { f.workHours.value = b.dataset.wh; touched = true; }
+    const rd = e.target.closest('[data-rd]');
+    if (rd) rd.classList.toggle('on');
+    const tm = e.target.closest('[data-timing]');
+    if (tm) { timing = tm.dataset.timing; syncType(); }
+    const spb = e.target.closest('[data-sp]');
+    if (spb) { spMode = spb.dataset.sp; syncType(); }
+    const rm = e.target.closest('[data-rm]');
+    if (rm) { const m = Number(rm.dataset.rm); rem.has(m) ? rem.delete(m) : rem.add(m); rm.classList.toggle('on'); }
+  });
+  $$('input[name=type]', f).forEach(r => r.addEventListener('change', () => {
+    if (!touched && TYPES[r.value].hours) { f.hours.value = f.workHours.value = TYPES[r.value].hours; $('#hrsOut').textContent = f.hours.value + 'h'; }
+    if (!ex && !isWork(r.value) && !isTimed(r.value) && f.dueTime.value === '23:59') f.dueTime.value = '09:00';
+    syncType();
+  }));
+}
+
+const DAY_ORDER = [[1, 'M'], [2, 'T'], [3, 'W'], [4, 'Th'], [5, 'F'], [6, 'Sa'], [0, 'Su']];
+const meetRow = (c, m) => `<div class="meet" data-mid="${m.id}">
+  <select data-m="kind">${[...new Set([...KINDS, m.kind])].map(k => `<option ${k === m.kind ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select>
+  <div class="days">${DAY_ORDER.map(([d, l]) => `<button type="button" class="${m.days.includes(d) ? 'on' : ''}" data-act="toggleMeetDay" data-cid="${c.id}" data-mid="${m.id}" data-d="${d}" title="${DOW_LONG[d]}">${l}</button>`).join('')}</div>
+  <input type="time" value="${m.start}" data-m="start"><span class="muted">–</span><input type="time" value="${m.end}" data-m="end">
+  <input type="text" value="${esc(m.place || '')}" data-m="place" placeholder="Room / building">
+  <button class="x" data-act="delMeet" data-cid="${c.id}" data-mid="${m.id}" title="Remove this class time">✕</button></div>`;
+
+function coursesModal() {
+  const prev = $('#modal').classList.contains('hidden') ? 0 : $('#modalCard').scrollTop;
+  const rows = state.courses.map(c => `<div class="ccard" data-cid="${c.id}" style="--c:${c.color}">
+      <div class="crow"><input type="color" value="${c.color}" data-f="color"><input type="text" value="${esc(c.name)}" data-f="name" placeholder="Course name, e.g. Biology 101">
+      <button class="ghost sm danger" data-act="delCourse" data-cid="${c.id}">Remove</button></div>
+      <div class="meets">${(c.meetings || []).map(m => meetRow(c, m)).join('') || '<div class="hint" style="padding:4px 0">No class times yet.</div>'}</div>
+      <div class="crow2"><button class="ghost sm" data-act="addMeet" data-cid="${c.id}">+ Add class time</button><span class="grow"></span>
+        <span class="hint" title="Optional: classes only show between these dates">Term</span>
+        <input type="date" value="${c.termStart || ''}" data-f="termStart" title="First day of classes"><span class="muted">→</span>
+        <input type="date" value="${c.termEnd || ''}" data-f="termEnd" title="Last day of classes"></div>
+    </div>`).join('');
+  openModal(`<h2>Courses & class times</h2><p class="lead">Add when each class meets (lectures, labs, tutorials). They show on your calendar, and study sessions are never scheduled during them${state.settings.classBuffer ? ` or within ${state.settings.classBuffer} min of them` : ''}.</p>
+    <div id="courseRows">${rows || '<div class="empty">No courses yet.</div>'}</div>
+    <div class="actions"><button class="ghost" data-act="addCourse">+ Add course</button><span class="grow"></span><button class="primary" data-act="close">Done</button></div>`, true);
+  $('#modalCard').scrollTop = prev;
+}
+
+function goalsModal(wk) {
+  const g = state.goals?.[wk]?.text || {};
+  const isThis = wk === weekKey(new Date());
+  openModal(`<h2>🎯 Goals for the week of ${prettyDate(wk)}</h2>
+    <p class="lead">What do you want to get done${isThis ? ' this week' : ''}? Write one goal per line. Each course's goals show up inside its study boxes, and research goals inside your research blocks. Tick them off in the sidebar as you go.</p>
+    <div class="goalwk"><button class="ghost sm" data-act="goalsPrev" data-wk="${wk}">‹ Previous week</button><span class="grow"></span>
+      <button class="ghost sm" data-act="goalsNext" data-wk="${wk}">Next week ›</button></div>
+    ${goalTargets().map(t => `<label class="goalfld" style="--c:${t.color}"><span><i></i>${esc(t.name)}</span>
+      <textarea data-goal="${t.id}" data-wk="${wk}" rows="2" placeholder="${t.id === '_' ? 'e.g. Go to the gym 3x, sleep before midnight' : 'e.g. Finish problem set 6\nReview chapter 4 notes'}">${esc(g[t.id] || '')}</textarea></label>`).join('')}
+    <div class="actions"><span class="grow"></span><button class="primary" data-act="close">Done</button></div>`, true);
+}
+
+const PALETTE = ['#8b5cf6', '#10d9a8', '#ff8a3d', '#38bdf8', '#f472b6', '#facc15', '#a3e635', '#fb7185', '#2dd4bf', '#c084fc'];
+
+function availModal() {
+  const order = [1, 2, 3, 4, 5, 6, 0];
+  const rows = order.map(d => {
+    const ws = state.availability[d] || [];
+    return `<div class="avrow" data-dow="${d}"><div class="dn">${DOW[d]}</div><div>
+      <div class="tl">${timelineBars(ws)}${classBars(d)}</div>
+      <div class="wins">${ws.map((w, i) => `<div class="win"><input type="time" value="${w.start}" data-i="${i}" data-k="start"><span class="muted">–</span>
+        <input type="time" value="${w.end}" data-i="${i}" data-k="end"><button data-act="delWin" data-dow="${d}" data-i="${i}" title="Remove">✕</button></div>`).join('')}
+        <button class="ghost sm" data-act="addWin" data-dow="${d}">+ add time</button>
+        <span class="avtotal">${hrs(ws.reduce((a, w) => a + Math.max(0, toMin(w.end) - toMin(w.start)), 0))}</span></div></div></div>`;
+  }).join('');
+  const total = Object.values(state.availability).flat().reduce((a, w) => a + Math.max(0, toMin(w.end) - toMin(w.start)), 0);
+  openModal(`<h2>Your free time</h2>
+    <p class="lead">When can you study each week? I'll only schedule sessions inside these windows. Total: <b id="avTot">${hrs(total)}</b> per week.
+    Your class times (striped on the bars) are skipped automatically. Need a day off? Click the day's header in Week view.</p>
+    ${rows}
+    <div class="actions"><button class="ghost" data-act="copyMon">Copy Monday → all weekdays</button><span class="grow"></span><button class="primary" data-act="close">Done</button></div>`, true);
+}
+function classBars(dow) {
+  return state.courses.flatMap(c => (c.meetings || []).filter(m => m.days.includes(Number(dow))).map(m => {
+    const s = toMin(m.start), e = toMin(m.end); if (e <= s) return '';
+    return `<b title="${esc(c.name)} ${esc(m.kind)} ${fmt(s)}–${fmt(e)}" style="left:${clamp((s - 360) / 1080 * 100, 0, 100)}%;width:${clamp((e - s) / 1080 * 100, 0, 100)}%;--c:${c.color}"></b>`;
+  })).join('');
+}
+function timelineBars(ws) {
+  return ws.map(w => {
+    const s = toMin(w.start), e = toMin(w.end); if (e <= s) return '';
+    const L = (s - 360) / (1080) * 100, Wd = (e - s) / 1080 * 100;
+    return `<i style="left:${clamp(L, 0, 100)}%;width:${clamp(Wd, 0, 100)}%"></i>`;
+  }).join('');
+}
+
+function settingsModal() {
+  const S = state.settings;
+  const opt = (vals, cur, f) => vals.map(v => `<option value="${v}" ${v === cur ? 'selected' : ''}>${f(v)}</option>`).join('');
+  // stored as minute lists; "at start" is 0 minutes, shown as 1 here so it differs from "off"
+  const rdv = k => { const a = remDefault(k); return !a.length ? 0 : a[0] === 0 && k !== 'deadline' ? 1 : a[0]; };
+  openModal(`<h2>Settings</h2><p class="lead">Tune how your study sessions are built.</p>
+    <form id="setForm">
+      <div class="row3">
+        <label>Max session<select name="maxSession">${opt([30, 45, 60, 90, 120], S.maxSession, v => dur(v))}</select></label>
+        <label>Break between<select name="breakMin">${opt([0, 5, 10, 15, 20], S.breakMin, v => v ? v + ' min' : 'none')}</select></label>
+        <label>Finish early by<select name="bufferDays">${opt([0, 1, 2, 3], S.bufferDays, v => v ? `${v} day${v > 1 ? 's' : ''}` : 'no buffer')}</select></label>
+      </div>
+      <div class="row3"><label>Gap around classes<select name="classBuffer">${opt([0, 5, 10, 15, 30], S.classBuffer, v => v ? v + ' min' : 'none')}</select></label>
+        <label>Remind before study<select name="remindSessions">${opt([0, 5, 10, 15, 30], S.remindSessions || 0, v => v ? v + ' min' : 'off')}</select></label>
+        <label>Remind before class<select name="remindClasses">${opt([0, 5, 10, 15, 30], S.remindClasses || 0, v => v ? v + ' min' : 'off')}</select></label></div>
+      <div class="fld" style="margin-top:6px">Default reminders (laptop + phone)</div>
+      <div class="row3 row4">
+        <label>Deadlines<select name="rd-deadline">${opt([0, 60, 180, 720, 1440, 2880, 10080], rdv('deadline'), v => v ? remLabel(v, false) : 'off')}</select></label>
+        <label>⚗ Research blocks<select name="rd-research">${opt([0, 1, 5, 10, 15, 30, 60], rdv('research'), v => v === 1 ? 'at start' : v ? remLabel(v, true) : 'off')}</select></label>
+        <label>✦ Misc events<select name="rd-event">${opt([0, 1, 5, 10, 15, 30, 60, 120, 1440], rdv('event'), v => v === 1 ? 'at start' : v ? remLabel(v, true) : 'off')}</select></label>
+        <label>✧ Special dates<select name="rd-special">${opt([0, 1, 1440, 2880, 10080], rdv('special'), v => v === 1 ? 'morning of / at start' : v ? remLabel(v, 'allday') : 'off')}</select></label>
+      </div>
+      <p class="hint" style="margin-top:-4px">Used for new items. You can still change the reminder on each item when you add or edit it.</p>
+      <p class="hint" style="margin-top:-4px">"Gap around classes" keeps time free before and after each class for walking or grabbing food. "Finish early" aims to wrap up work before the due date, so a surprise doesn't sink you. If time runs short, it'll still use the last days.</p>
+    </form>
+    <div class="fld" style="margin-top:18px">Laptop reminders</div>
+    <div class="actions" style="flex-wrap:wrap;margin-top:-6px">
+      <span class="hint" id="notifStatus" style="flex:1;min-width:220px">${notifStatusText()}</span>
+      <button class="ghost" data-act="enableNotif">🔔 Allow pop-ups</button>
+      <button class="ghost" data-act="testRemind">Send a test</button>
+    </div>
+    <div class="fld" style="margin-top:18px">Your data</div>
+    <div class="actions" style="flex-wrap:wrap">
+      <button class="ghost" data-act="export">⬇ Export backup</button>
+      <label class="ghost" style="margin:0;cursor:pointer;text-transform:none;letter-spacing:0;font-weight:400;color:var(--text);font-size:14px">⬆ Import backup<input type="file" accept=".json" id="importFile" hidden></label>
+      <button class="ghost" data-act="loadDemo">Load sample data</button>
+      <button class="ghost danger" data-act="wipe">Erase everything</button>
+    </div>
+    <div class="actions" style="margin-top:18px"><span class="grow"></span><button class="primary" data-act="close">Done</button></div>`);
+  $('#setForm').addEventListener('change', e => {
+    const n = e.target.name, v = Number(e.target.value);
+    if (n.startsWith('rd-')) {
+      const k = n.slice(3);
+      state.settings.remindDefaults = { ...state.settings.remindDefaults, [k]: !v ? [] : [v === 1 && k !== 'deadline' ? 0 : v] };
+    } else state.settings[n] = v;
+    save();
+  });
+  $('#importFile').addEventListener('change', async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const s = JSON.parse(await f.text());
+      if (!s.availability || !Array.isArray(s.tasks)) throw new Error();
+      state = { ...blank(), ...s }; save(); closeModal(); toast('Backup restored');
+    } catch { toast('That file doesn\'t look like a Studyscape backup'); }
+  });
+}
+
+/* =========================================================
+   Actions
+   ========================================================= */
+function findSession(id) { return plan.sessions.find(s => s.id === id); }
+
+const actions = {
+  add: () => taskModal(),
+  courses: () => coursesModal(),
+  avail: () => availModal(),
+  settings: () => settingsModal(),
+  close: () => closeModal(),
+  prev: () => shift(-1),
+  next: () => shift(1),
+  today: () => { ui.anchor = new Date(); ui.scrolled = false; render(); },
+  startFresh: () => {
+    if (!confirm('Clear the sample deadlines and courses? Your free-time schedule stays so you can tweak it.')) return;
+    const av = state.availability; state = blank(); state.availability = av; save(); render(); coursesModal();
+    toast('Fresh start! Add your courses first.');
+  },
+  toggleShowDone: () => { ui.showDone = !ui.showDone; renderDeadlines(); },
+  goals: () => goalsModal(weekKey(ui.mode === 'week' ? ui.anchor : new Date())),
+  dismissGoals: () => { (state.goalsDismissed ||= {})[weekKey(new Date())] = true; save(); render(); },
+  toggleGoal: el => {
+    const wk = weekKey(new Date()), k = `${el.dataset.gid}|${el.dataset.line}`;
+    const g = ((state.goals ||= {})[wk] ||= { text: {}, done: {} });
+    (g.done ||= {})[k] = !g.done[k];
+    save(); render();
+    if (g.done[k]) { const r = el.getBoundingClientRect(); burst(r.left + 20, r.top + r.height / 2, '#34e0a1', 24); }
+  },
+  goalsPrev: el => goalsModal(ymd(addDays(parse(el.dataset.wk), -7))),
+  goalsNext: el => goalsModal(ymd(addDays(parse(el.dataset.wk), 7))),
+  unpin: el => {
+    const s = findSession(el.dataset.id); if (!s) return;
+    state.pins = state.pins.filter(p => p.id !== s.pinId);
+    save(); hidePop(); render(); toast('Unpinned. The planner will pick the time again.');
+  },
+  skipOcc: el => {
+    const [tid, nat] = el.dataset.occ.split('|'), t = task(tid);
+    (t.ov ||= {})[nat] = { skip: true };
+    save(); hidePop(); render(); toast(`Skipped ${t.title} on ${prettyDate(nat)}`);
+  },
+  resetOcc: el => {
+    const [tid, nat] = el.dataset.occ.split('|'), t = task(tid);
+    delete t.ov[nat];
+    save(); hidePop(); render(); toast('Moved back to its usual time');
+  },
+  doneS: el => {
+    const s = findSession(el.dataset.id); if (!s) return;
+    state.log.push({ id: uid(), taskId: s.taskId, date: s.date, start: hm(s.start), end: hm(s.end) });
+    if (s.pinned) state.pins = state.pins.filter(p => p.id !== s.pinId);
+    save(); hidePop();
+    const r = el.getBoundingClientRect();
+    burst(r.left + r.width / 2, r.top + r.height / 2, course(task(s.taskId).courseId).color);
+    const t = task(s.taskId);
+    render();
+    if (taskTotal(t) - loggedMin(t.id) <= 0) toast(`🎉 ${t.title}: all planned study done!`);
+    else toast(`✓ Logged ${dur(s.end - s.start)}. ${dur(taskTotal(t) - loggedMin(t.id))} to go on ${t.title}`);
+  },
+  skipS: el => {
+    const s = findSession(el.dataset.id); if (!s) return;
+    state.skips.push({ date: s.date, start: hm(s.start), end: hm(s.end) });
+    if (s.pinned) state.pins = state.pins.filter(p => p.id !== s.pinId);
+    save(); hidePop(); render(); toast('No problem. Rescheduled into your other free time.');
+  },
+  undoLog: el => { state.log = state.log.filter(l => l.id !== el.dataset.id); save(); hidePop(); render(); toast('Undone'); },
+  openTask: el => taskModal(el.dataset.task),
+  delTask: el => {
+    const t = task(el.dataset.task);
+    if (!confirm(isTimed(t.type) ? `Delete "${t.title}"${t.repeat?.length ? ' (every week)' : ''}?` : `Delete "${t.title}" and its logged study time?`)) return;
+    state.tasks = state.tasks.filter(x => x.id !== t.id);
+    state.log = state.log.filter(l => l.taskId !== t.id);
+    state.pins = (state.pins || []).filter(p => p.taskId !== t.id);
+    save(); closeModal(); toast('Deleted');
+  },
+  toggleDone: el => {
+    const t = task(el.dataset.task); t.done = !t.done; save(); closeModal();
+    if (t.done) { burst(innerWidth / 2, innerHeight / 2, course(t.courseId).color, 90); toast(`🎉 ${t.title} complete!`); }
+  },
+  toggleDay: el => {
+    const k = el.dataset.day;
+    state.blocked = state.blocked.includes(k) ? state.blocked.filter(x => x !== k) : [...state.blocked, k];
+    save(); render(); toast(state.blocked.includes(k) ? `${prettyDate(k)} is a day off. Plan adjusted.` : `${prettyDate(k)} is a study day again`);
+  },
+  gotoWeek: el => { ui.anchor = parse(el.dataset.day); ui.mode = 'week'; ui.scrolled = false; render(); },
+  addCourse: () => {
+    state.courses.push({ id: uid(), name: '', color: PALETTE[state.courses.length % PALETTE.length], meetings: [] });
+    save(); coursesModal();
+    const card = $$('#courseRows .ccard').pop();
+    card?.scrollIntoView({ block: 'nearest' });
+    setTimeout(() => $('input[data-f=name]', card)?.focus(), 40);
+  },
+  addMeet: el => {
+    const c = state.courses.find(c => c.id === el.dataset.cid); if (!c) return;
+    const last = (c.meetings ||= [])[c.meetings.length - 1];
+    c.meetings.push(last ? { ...last, id: uid(), kind: last.kind === 'Lecture' ? 'Lab' : 'Lecture', days: [] } : mkMeet('Lecture', [1, 3], '10:00', '11:00'));
+    save(); coursesModal();
+  },
+  delMeet: el => {
+    const c = state.courses.find(c => c.id === el.dataset.cid); if (!c) return;
+    c.meetings = c.meetings.filter(m => m.id !== el.dataset.mid);
+    save(); coursesModal();
+  },
+  toggleMeetDay: el => {
+    const m = state.courses.find(c => c.id === el.dataset.cid)?.meetings.find(m => m.id === el.dataset.mid); if (!m) return;
+    const d = Number(el.dataset.d);
+    m.days = m.days.includes(d) ? m.days.filter(x => x !== d) : [...m.days, d];
+    el.classList.toggle('on'); save();
+  },
+  delCourse: el => {
+    const id = el.dataset.cid, n = state.tasks.filter(t => t.courseId === id).length;
+    if (n && !confirm(`${n} deadline(s) use this course. They'll be kept under "General". Remove the course?`)) return;
+    state.courses = state.courses.filter(c => c.id !== id);
+    state.tasks.forEach(t => { if (t.courseId === id) t.courseId = ''; });
+    save(); coursesModal();
+  },
+  addWin: el => {
+    const d = el.dataset.dow, ws = (state.availability[d] ||= []);
+    const last = ws[ws.length - 1];
+    const s = last ? Math.min(toMin(last.end) + 60, 22 * 60) : 18 * 60;
+    ws.push({ start: hm(s), end: hm(Math.min(s + 120, 23 * 60 + 59)) });
+    save(); availModal();
+  },
+  delWin: el => { state.availability[el.dataset.dow].splice(Number(el.dataset.i), 1); save(); availModal(); },
+  copyMon: () => {
+    for (const d of [2, 3, 4, 5]) state.availability[d] = (state.availability[1] || []).map(w => ({ ...w }));
+    save(); availModal(); toast('Copied Monday to Tue–Fri');
+  },
+  export: () => {
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = `studyscape-backup-${todayStr()}.json`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  },
+  loadDemo: () => { if (confirm('Replace everything with sample data?')) { state = demo(); save(); closeModal(); } },
+  wipe: () => { if (confirm('Erase all deadlines, courses, free time and history? This can\'t be undone (export a backup first).')) { state = blank(); state.availability = {}; save(); closeModal(); } },
+};
+
+function shift(n) {
+  const a = ui.anchor;
+  ui.anchor = ui.mode === 'week' ? addDays(a, 7 * n) : new Date(a.getFullYear(), a.getMonth() + n, 1);
+  render();
+}
+
+/* ---------- drag & drop in week view ----------
+   Study sessions → pinned where you drop them (the rest of the plan reflows)
+   Completed sessions → moved
+   Research / misc events → moved (a repeating one moves just that day) */
+let drag = null, suppressClick = false;
+document.addEventListener('pointerdown', e => {
+  if (e.button !== 0 || ui.mode !== 'week') return;
+  const el = e.target.closest('.col [data-drag]'); if (!el) return;
+  const body = $('.wk-body');
+  drag = { el, kind: el.dataset.drag, dur: Number(el.dataset.dur), x0: e.clientX, y0: e.clientY,
+    top0: parseFloat(el.style.top), scroll0: body.scrollTop, col: el.parentElement, started: false };
+});
+document.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0;
+  if (!drag.started) {
+    if (Math.hypot(dx, dy) < 6) return;
+    drag.started = true;
+    drag.el.classList.add('dragging');
+    drag.el.style.left = '4px'; drag.el.style.right = '4px'; drag.el.style.width = 'auto';
+    document.body.classList.add('is-dragging');
+    hidePop();
+  }
+  const body = $('.wk-body'), br = body.getBoundingClientRect();
+  if (e.clientY < br.top + 30) body.scrollTop -= 12;          // auto-scroll near edges
+  else if (e.clientY > br.bottom - 30) body.scrollTop += 12;
+  const col = $$('.wk-body .col').find(c => { const r = c.getBoundingClientRect(); return e.clientX >= r.left && e.clientX < r.right; }) || drag.col;
+  if (col !== drag.el.parentElement) col.appendChild(drag.el);
+  drag.col = col;
+  const { H0, H1 } = ui.geom;
+  const raw = H0 * 60 + (drag.top0 + dy + body.scrollTop - drag.scroll0) / PPM;
+  drag.min = clamp(Math.round(raw / 15) * 15, H0 * 60, H1 * 60 - drag.dur);
+  drag.el.style.top = (drag.min - H0 * 60) * PPM + 1 + 'px';
+  const tEl = $('.b-time', drag.el);
+  if (tEl) tEl.textContent = `${fmt(drag.min)} – ${fmt(drag.min + drag.dur)}`;
+});
+document.addEventListener('pointerup', () => {
+  if (!drag) return;
+  const d = drag; drag = null;
+  document.body.classList.remove('is-dragging');
+  if (!d.started || d.min == null) return;
+  suppressClick = true; setTimeout(() => { suppressClick = false; }, 60);
+  commitDrag(d);
+});
+
+function commitDrag(d) {
+  const key = d.col.dataset.day, start = d.min, end = d.min + d.dur;
+  const when = { date: key, start: hm(start), end: hm(end) };
+  if (d.kind === 'sid') {
+    const s = findSession(d.el.dataset.sid); if (!s) return render();
+    if (dayNum(key) * 1440 + end <= nowAbs()) { render(); return toast('That time has already passed. Use ✓ Done if you did it.'); }
+    if (s.pinned) Object.assign(state.pins.find(p => p.id === s.pinId), when);
+    else (state.pins ||= []).push({ id: uid(), taskId: s.taskId, ...when });
+    toast(`📌 Moved to ${prettyDate(key)} ${fmt(start)}. Your other sessions plan around it.`);
+  } else if (d.kind === 'log') {
+    const l = state.log.find(x => x.id === d.el.dataset.log); if (l) Object.assign(l, when);
+    toast('Moved');
+  } else if (d.kind === 'occ') {
+    const [tid, nat] = d.el.dataset.occ.split('|'), t = task(tid); if (!t) return render();
+    if (t.repeat?.length || isFlex(t) || multiDay(t)) {
+      if (!isFlex(t) && key === nat && start === toMin(t.start)) delete t.ov?.[nat];
+      else (t.ov ||= {})[nat] = when;
+      toast(`Moved just this ${t.title}. The rest of the week stays the same.`);
+    } else {
+      Object.assign(t, { due: key, dueTime: when.start, start: when.start, end: when.end });
+      toast(`Moved ${t.title}`);
+    }
+  }
+  save(); render();
+}
+
+document.addEventListener('click', e => {
+  if (suppressClick) { suppressClick = false; e.stopPropagation(); return; }
+  const inPop = e.target.closest('#pop');
+  const act = e.target.closest('[data-act]');
+  const tkInside = e.target.closest('[data-task]');
+  if (act && tkInside && act !== tkInside && act.contains(tkInside) && !inPop) { taskModal(tkInside.dataset.task); return; }
+  if (act) {
+    if (act.tagName === 'BUTTON' && act.closest('form') && act.type !== 'submit') e.preventDefault();
+    const fn = actions[act.dataset.act];
+    if (fn) { fn(act); return; }
+  }
+  const v = e.target.closest('[data-view]');
+  if (v) { ui.mode = v.dataset.view; ui.scrolled = false; render(); return; }
+  const blk = e.target.closest('[data-sid],[data-log],[data-cls],[data-occ]');
+  if (blk && !inPop) { showPop(blk); return; }
+  const tk = e.target.closest('[data-task]');
+  if (tk && !inPop) { taskModal(tk.dataset.task); return; }
+  if (!inPop) hidePop();
+  if (e.target.id === 'modal') closeModal();
+});
+
+document.addEventListener('submit', e => {
+  if (e.target.id !== 'taskForm') return;
+  e.preventDefault();
+  const f = e.target, data = Object.fromEntries(new FormData(f));
+  const type = data.type || 'assignment';
+  let rec;
+  const flex = type === 'research' && $('#timingSeg [data-timing=flex]')?.classList.contains('on');
+  if (isTimed(type)) {
+    const repeat = $$('#repDays button.on').map(b => Number(b.dataset.rd));
+    rec = { title: data.title.trim(), courseId: data.courseId, type, due: data.due, repeat, until: repeat.length ? (data.until || '') : '',
+      hours: 0, notes: data.notes.trim(), ov: {}, flex: !!flex };
+    if (type === 'special') {
+      const allDay = $('#spSeg [data-sp=allday]')?.classList.contains('on');
+      Object.assign(rec, { repeat: [], until: '', allDay, thru: data.thru && data.thru > data.due ? data.thru : '' });
+      if (allDay) Object.assign(rec, { start: data.start || '09:00', end: data.end || '10:00', dueTime: '00:00' });
+      else if (toMin(data.end) <= toMin(data.start)) { toast('The end time needs to be after the start time'); return; }
+      else Object.assign(rec, { start: data.start, end: data.end, dueTime: data.start });
+      // keep moves/skips that still fall inside the dates
+      if (f.dataset.id) rec.ov = Object.fromEntries(Object.entries(task(f.dataset.id).ov || {}).filter(([nat]) => nat >= rec.due && nat <= (rec.thru || rec.due)));
+    } else if (flex) {
+      const mins = Math.round((Number(data.flexHours) || 0) * 60), lo = toMin(data.winStart), hi = toMin(data.winEnd);
+      if (mins < 15) { toast('Give it at least 15 minutes'); return; }
+      if (hi - lo < mins) { toast(`The "between" range is shorter than ${dur(mins)}`); return; }
+      Object.assign(rec, { mins, winStart: data.winStart, winEnd: data.winEnd, start: data.winStart, end: hm(lo + mins), dueTime: data.winStart });
+    } else {
+      if (toMin(data.end) <= toMin(data.start)) { toast('The end time needs to be after the start time'); return; }
+      Object.assign(rec, { start: data.start, end: data.end, dueTime: data.start });
+    }
+  } else {
+    const hours = Math.max(0, Number(isWork(type) ? data.workHours : data.hours) || 0);
+    rec = { title: data.title.trim(), courseId: data.courseId, type, due: data.due, dueTime: data.dueTime || '23:59', hours, notes: data.notes.trim() };
+  }
+  if (!rec.title) return;
+  rec.remind = $$('#remChips button.on').map(b => Number(b.dataset.rm)).sort((a, b) => b - a);
+  const id = f.dataset.id;
+  if (id) Object.assign(task(id), rec); else state.tasks.push({ id: uid(), done: false, ...rec });
+  save(); closeModal();
+  if (isTimed(type)) {
+    if (flex) {
+      const t = id ? task(id) : state.tasks[state.tasks.length - 1];
+      const next = [...Array(14)].map((_, i) => ymd(addDays(new Date(), i))).filter(k => naturalOn(t, k));
+      const unfit = next.filter(k => flexOn(k).unfit.includes(t));
+      toast(unfit.length ? `⚠ Couldn't fit ${t.title} on ${unfit.slice(0, 3).map(prettyDate).join(', ')}${unfit.length > 3 ? '…' : ''}. Try a wider time range or shorter block.`
+        : `✨ ${t.title} placed on ${next.length} day${next.length === 1 ? '' : 's'} in the next 2 weeks`);
+    } else toast(type === 'special' ? `✧ ${rec.title} added${rec.allDay ? ' to the top of the day' : ''}` : `Added ${rec.title} to your calendar`);
+    return;
+  }
+  const sessions = plan.sessions.filter(s => s.taskId === (id || state.tasks[state.tasks.length - 1].id));
+  toast(sessions.length ? `Planned ${sessions.length} session${sessions.length > 1 ? 's' : ''} for ${rec.title}` : `Saved ${rec.title}`);
+});
+
+// live edits inside the courses & free-time modals
+document.addEventListener('input', e => {
+  const gid = e.target.dataset?.goal;
+  if (gid) {
+    const g = ((state.goals ||= {})[e.target.dataset.wk] ||= { text: {}, done: {} });
+    (g.text ||= {})[gid] = e.target.value;
+    save(); return;
+  }
+  const card = e.target.closest('.ccard'); if (!card) return;
+  const c = state.courses.find(c => c.id === card.dataset.cid); if (!c) return;
+  const meet = e.target.closest('.meet'), k = e.target.dataset.m, f = e.target.dataset.f;
+  if (meet && k) {
+    const m = c.meetings.find(m => m.id === meet.dataset.mid);
+    if (m && (e.target.value || k === 'place')) m[k] = e.target.value;
+  } else if (f) {
+    c[f] = e.target.value;
+    if (f === 'color') card.style.setProperty('--c', e.target.value);
+  }
+  save();
+});
+document.addEventListener('change', e => {
+  const row = e.target.closest('.avrow');
+  if (row && e.target.type === 'time') {
+    const d = row.dataset.dow, w = state.availability[d][Number(e.target.dataset.i)];
+    if (!w || !e.target.value) return;
+    w[e.target.dataset.k] = e.target.value; save();
+    const ws = state.availability[d];
+    $('.tl', row).innerHTML = timelineBars(ws);
+    $('.avtotal', row).textContent = hrs(ws.reduce((a, w) => a + Math.max(0, toMin(w.end) - toMin(w.start)), 0));
+    $('#avTot').textContent = hrs(Object.values(state.availability).flat().reduce((a, w) => a + Math.max(0, toMin(w.end) - toMin(w.start)), 0));
+  }
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { if (!$('#modal').classList.contains('hidden')) closeModal(); hidePop(); return; }
+  if (e.target.closest('input, textarea, select') || !$('#modal').classList.contains('hidden')) return;
+  if (e.key === 'ArrowLeft') shift(-1);
+  else if (e.key === 'ArrowRight') shift(1);
+  else if (e.key.toLowerCase() === 't') actions.today();
+  else if (e.key.toLowerCase() === 'n') { e.preventDefault(); taskModal(); }
+  else if (e.key.toLowerCase() === 'w') { ui.mode = 'week'; render(); }
+  else if (e.key.toLowerCase() === 'm') { ui.mode = 'month'; render(); }
+});
+
+/* ---------- toast & confetti ---------- */
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2800);
+}
+
+const fx = $('#fx'), ctx = fx.getContext('2d');
+let parts = [], running = false;
+function burst(x, y, color, n = 46) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const cols = [color, '#22d3ee', '#a78bfa', '#ffffff', '#34e0a1'];
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, sp = 2 + Math.random() * 6;
+    parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 3, life: 1, c: cols[i % cols.length], s: 3 + Math.random() * 4, r: Math.random() * 6 });
+  }
+  if (!running) { running = true; requestAnimationFrame(tick); }
+}
+function tick() {
+  fx.width = innerWidth; fx.height = innerHeight;
+  ctx.clearRect(0, 0, fx.width, fx.height);
+  parts = parts.filter(p => p.life > 0);
+  for (const p of parts) {
+    p.x += p.vx; p.y += p.vy; p.vy += 0.18; p.vx *= 0.985; p.life -= 0.016; p.r += 0.2;
+    ctx.save(); ctx.globalAlpha = Math.max(0, p.life); ctx.fillStyle = p.c;
+    ctx.translate(p.x, p.y); ctx.rotate(p.r); ctx.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2); ctx.restore();
+  }
+  if (parts.length) requestAnimationFrame(tick); else { running = false; ctx.clearRect(0, 0, fx.width, fx.height); }
+}
+
+/* =========================================================
+   Reminders
+   - Laptop: pop-up card + chime (+ system notification if the
+     browser allows) while Studyscape is open
+   - iPhone: export an .ics file with alarms → Apple Calendar
+   ========================================================= */
+function remDefault(k) {
+  return state.settings.remindDefaults?.[k] ?? (k === 'special' ? [0] : []);
+}
+function remindOf(t) {
+  if (Array.isArray(t.remind)) return t.remind;
+  return remDefault(isTimed(t.type) ? t.type : 'deadline');
+}
+function remLabel(m, timed) {
+  if (timed === 'allday') return m === 0 ? 'Morning of (9 AM)' : m === 10080 ? '1 week before' : `${m / 1440} day${m > 1440 ? 's' : ''} before`;
+  if (m === 0) return timed ? 'At start' : 'At due time';
+  if (m < 60) return `${m} min`;
+  if (m < 1440) return `${m / 60} hr`;
+  if (m === 10080) return '1 week';
+  return `${m / 1440} day${m > 1440 ? 's' : ''}`;
+}
+const absToDate = a => { const d = fromDayNum(Math.floor(a / 1440)); d.setMinutes(a % 1440); return d; };
+
+const REM_KEY = 'studyscape.remind';
+const remState = (() => { try { return JSON.parse(localStorage.getItem(REM_KEY)) || {}; } catch { return {}; } })();
+remState.fired ||= {};
+const saveRem = () => localStorage.setItem(REM_KEY, JSON.stringify(remState));
+
+// every reminder that should go off in (from, to]
+function remindersBetween(from, to) {
+  const out = [], S = state.settings, today = dayNum(todayStr());
+  const add = (key, at, startAbs, title, sub, color) => { if (at > from && at <= to && !remState.fired[key]) out.push({ key, at, startAbs, title, sub, color }); };
+  for (let dn = today - 1; dn <= today + 8; dn++) {
+    const key = ymd(fromDayNum(dn));
+    for (const o of occurrencesOn(key)) {
+      const color = o.t.courseId ? course(o.t.courseId).color : TYPES[o.t.type].color;
+      for (const m of remindOf(o.t)) add(`o|${o.t.id}|${key}|${o.start}|${m}`, dn * 1440 + o.start - m, dn * 1440 + o.start, o.t.title, `${TYPES[o.t.type].label} · ${fmt(o.start)} – ${fmt(o.end)}`, color);
+    }
+    for (const o of specialsOn(key).filter(o => o.allDay)) {
+      const at = dn * 1440 + ALLDAY_REMIND_AT;
+      for (const m of remindOf(o.t)) add(`a|${o.t.id}|${key}|${m}`, at - m, at, `✧ ${o.t.title}`, `Special date · ${prettyDate(key)}${o.t.notes ? ' · ' + o.t.notes : ''}`, specialColor(o.t));
+    }
+    if (S.remindClasses) for (const x of meetingsOn(key)) {
+      add(`c|${x.m.id}|${key}|${S.remindClasses}`, dn * 1440 + x.start - S.remindClasses, dn * 1440 + x.start, `${x.c.name || 'Class'} ${x.m.kind}`, `${fmt(x.start)} – ${fmt(x.end)}${x.m.place ? ' · ' + x.m.place : ''}`, x.c.color);
+    }
+  }
+  for (const t of state.tasks) {
+    if (t.done || !isDeadline(t)) continue;
+    const c = course(t.courseId), word = isWork(t.type) ? 'Due' : TYPES[t.type].label;
+    for (const m of remindOf(t)) add(`d|${t.id}|${t.due}|${t.dueTime}|${m}`, dueAbs(t) - m, dueAbs(t), `${word}: ${t.title}`, `${c.name} · ${prettyDate(t.due)} at ${fmt(toMin(t.dueTime))}`, c.color);
+  }
+  if (S.remindSessions) for (const s of plan.sessions) {
+    const t = task(s.taskId); if (!t) continue;
+    add(`s|${s.taskId}|${s.date}|${s.start}|${S.remindSessions}`, s.abs - S.remindSessions, s.abs, `Study: ${t.title}`, `${s.label} · ${fmt(s.start)} – ${fmt(s.end)}`, course(t.courseId).color);
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+function checkReminders() {
+  const now = nowAbs();
+  const from = Math.max(remState.last ?? now - 1, now - 15);   // catch up on ones missed while asleep (≤15 min)
+  for (const r of remindersBetween(from, now)) fireReminder(r);
+  remState.last = now;
+  for (const [k, at] of Object.entries(remState.fired)) if (at < now - 4320) delete remState.fired[k];
+  saveRem();
+}
+
+function whenText(startAbs) {
+  const d = startAbs - nowAbs();
+  if (d > 0) return d >= 1440 ? `in ${Math.round(d / 1440)} day${d >= 2880 ? 's' : ''}` : `in ${dur(d)}`;
+  if (d === 0) return 'now';
+  return `started ${dur(-d)} ago`;
+}
+
+let titleFlash = null;
+function fireReminder(r) {
+  remState.fired[r.key] = r.at; saveRem();
+  const when = whenText(r.startAbs);
+  // in-page card
+  const box = $('#reminders');
+  const card = document.createElement('div');
+  card.className = 'remcard'; card.style.setProperty('--c', r.color || '#22d3ee');
+  card.innerHTML = `<div class="rh">⏰ ${esc(when)}</div><b>${esc(r.title)}</b><span>${esc(r.sub)}</span>
+    <div class="ra"><button class="ghost sm" data-rem="snooze">Snooze 5 min</button><button class="primary sm" data-rem="ok">Got it</button></div>`;
+  card.addEventListener('click', e => {
+    const b = e.target.closest('[data-rem]'); if (!b) return;
+    card.remove(); stopFlash();
+    if (b.dataset.rem === 'snooze') setTimeout(() => fireReminder({ ...r, key: r.key + '|z' + Date.now() }), 5 * 60_000);
+  });
+  box.prepend(card);
+  // system notification (only if the browser allows it)
+  if ('Notification' in window && Notification.permission === 'granted') {
+    try {
+      const n = new Notification(`⏰ ${r.title}`, { body: `${when} · ${r.sub}`, tag: r.key, requireInteraction: true });
+      n.onclick = () => { window.focus(); n.close(); };
+    } catch { /* not allowed here */ }
+  }
+  chime();
+  // flash the tab title so you notice it from another tab
+  stopFlash();
+  const orig = document.title; let on = false;
+  titleFlash = { orig, id: setInterval(() => { document.title = (on = !on) ? `⏰ ${r.title}` : orig; }, 1000) };
+}
+function stopFlash() { if (titleFlash) { clearInterval(titleFlash.id); document.title = titleFlash.orig; titleFlash = null; } }
+window.addEventListener('focus', () => setTimeout(stopFlash, 4000));
+
+let audioCtx;
+document.addEventListener('pointerdown', () => { try { audioCtx ||= new AudioContext(); audioCtx.resume(); } catch { } }, { once: true });
+function chime() {
+  try {
+    audioCtx ||= new AudioContext();
+    const t0 = audioCtx.currentTime;
+    [880, 1318.5, 1760].forEach((f, i) => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0, t0 + i * 0.14);
+      g.gain.linearRampToValueAtTime(0.18, t0 + i * 0.14 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + i * 0.14 + 0.9);
+      o.connect(g).connect(audioCtx.destination);
+      o.start(t0 + i * 0.14); o.stop(t0 + i * 0.14 + 1);
+    });
+  } catch { /* sound unavailable */ }
+}
+
+function notifStatusText() {
+  if (!('Notification' in window)) return 'This browser can\'t show system pop-ups, so reminders appear inside Studyscape with a chime. Keep the tab open (minimized is fine).';
+  if (Notification.permission === 'granted') return '✓ System pop-ups are on. Reminders also appear inside Studyscape with a chime. Keep the tab open (minimized is fine).';
+  if (Notification.permission === 'denied') return 'Your browser blocked system pop-ups for this page, so reminders appear inside Studyscape with a chime. Keep the tab open (minimized is fine).';
+  return 'Reminders appear inside Studyscape with a chime while it\'s open. Click "Allow pop-ups" to also get Windows notifications.';
+}
+
+/* ---------- iPhone / Apple Calendar export (.ics) ---------- */
+const BYDAY = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+const icsEsc = s => String(s || '').replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/[,;]/g, m => '\\' + m);
+const icsDT = (dateKey, min) => {
+  const d = addDays(parse(dateKey), Math.floor(min / 1440)), m = ((min % 1440) + 1440) % 1440;
+  return `${ymd(d).replace(/-/g, '')}T${pad(Math.floor(m / 60))}${pad(m % 60)}00`;
+};
+// wrap long lines (iCalendar rule), never splitting an emoji in half
+const fold = line => {
+  const ch = Array.from(line), out = [];
+  for (let i = 0; i < ch.length; i += 60) out.push((i ? ' ' : '') + ch.slice(i, i + 60).join(''));
+  return out.join('\r\n');
+};
+function alarms(mins, shift = 0) {
+  return mins.map(m => {
+    const off = m - shift;   // minutes before DTSTART
+    const trig = off >= 0 ? `-PT${off}M` : `PT${-off}M`;
+    return ['BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', `TRIGGER:${trig}`, 'END:VALARM'];
+  }).flat();
+}
+function vevent({ uid, date, start, end, title, desc, loc, rrule, exdates = [], recurId, remind = [], shift = 0, allDay, endDate }) {
+  const dOnly = k => k.replace(/-/g, '');
+  return [
+    'BEGIN:VEVENT', `UID:${uid}`, 'DTSTAMP:__STAMP__',
+    recurId ? `RECURRENCE-ID:${recurId}` : null,
+    ...(allDay ? [`DTSTART;VALUE=DATE:${dOnly(date)}`, `DTEND;VALUE=DATE:${dOnly(endDate)}`, 'TRANSP:TRANSPARENT']
+      : [`DTSTART:${icsDT(date, start)}`, `DTEND:${icsDT(date, end)}`]),
+    `SUMMARY:${icsEsc(title)}`,
+    desc ? `DESCRIPTION:${icsEsc(desc)}` : null,
+    loc ? `LOCATION:${icsEsc(loc)}` : null,
+    rrule ? `RRULE:${rrule}` : null,
+    ...exdates.map(x => `EXDATE:${x}`),
+    ...alarms(remind, shift),
+    'END:VEVENT',
+  ].filter(Boolean);
+}
+// first date ≥ fromKey that falls on one of the weekdays
+function firstOn(fromKey, days) {
+  for (let i = 0; i < 7; i++) { const d = addDays(parse(fromKey), i); if (days.includes(d.getDay())) return ymd(d); }
+  return fromKey;
+}
+
+function exportItems(opts) {
+  const items = [], today = todayStr();
+  const push = (group, uid, lines) => items.push({ group, uid, lines, hash: lines.join('|'), title: (lines.find(l => l.startsWith('SUMMARY:')) || '').slice(8).replace(/\\(.)/g, '$1') });
+  const want = g => opts[g] ?? opts.timed;   // older saved options used one 'timed' switch for both
+  if (opts.deadlines) for (const t of state.tasks) {
+    if (t.done || !isDeadline(t) || t.due < today) continue;
+    const c = course(t.courseId), dm = toMin(t.dueTime), work = isWork(t.type);
+    const len = work ? 15 : 60, start = work && dm + len > 1440 ? dm - len : dm, shift = dm - start;
+    const word = work ? 'DUE' : TYPES[t.type].label.toUpperCase();
+    push('deadlines', `${t.id}-due@studyscape`, vevent({
+      uid: `${t.id}-due@studyscape`, date: t.due, start, end: start + len,
+      title: `${word}: ${t.title}${t.courseId ? ` (${c.name})` : ''}`,
+      desc: [work ? `Due at ${fmt(dm)}` : '', t.notes].filter(Boolean).join('\n'), remind: remindOf(t), shift,
+    }));
+  }
+  for (const t of state.tasks) {
+    if (!isTimed(t.type)) continue;
+    const g = t.type === 'research' ? 'research' : t.type === 'special' ? 'special' : 'events';
+    if (!want(g)) continue;
+    const s = toMin(t.start), e = toMin(t.end), uid = `${t.id}@studyscape`, title = `${TYPES[t.type].icon} ${t.title}`;
+    if (isFlex(t)) {
+      // auto-placed times vary day to day, so send each day separately (next 4 weeks)
+      for (let i = 0; i < 28; i++) {
+        const key = ymd(addDays(new Date(), i));
+        for (const o of occurrencesOn(key).filter(o => o.t === t)) {
+          const u = `${t.id}-${o.nat}@studyscape`;
+          push(g, u, vevent({ uid: u, date: key, start: o.start, end: o.end, title, desc: t.notes, remind: remindOf(t) }));
+        }
+      }
+      continue;
+    }
+    const lines = [];
+    if (t.allDay) {
+      if ((t.thru || t.due) < today) continue;
+      const exdates = Object.entries(t.ov || {}).filter(([, o]) => o.skip).map(([nat]) => `${nat.replace(/-/g, '')}`);
+      lines.push(...vevent({ uid, date: t.due, endDate: ymd(addDays(parse(t.thru || t.due), 1)), allDay: true, title, desc: t.notes, remind: remindOf(t), shift: ALLDAY_REMIND_AT }));
+      if (exdates.length) lines.splice(lines.indexOf('END:VEVENT'), 0, ...exdates.map(x => `EXDATE;VALUE=DATE:${x}`));
+    } else if (t.repeat?.length || multiDay(t)) {
+      const last = multiDay(t) ? t.thru : t.until;
+      if (last && last < today) continue;
+      const first = multiDay(t) ? t.due : firstOn(t.due, t.repeat), ov = t.ov || {};
+      lines.push(...vevent({
+        uid, date: first, start: s, end: e, title, desc: t.notes, remind: remindOf(t),
+        rrule: multiDay(t) ? `FREQ=DAILY;UNTIL=${t.thru.replace(/-/g, '')}T235959`
+          : `FREQ=WEEKLY;BYDAY=${t.repeat.map(d => BYDAY[d]).join(',')}${t.until ? `;UNTIL=${t.until.replace(/-/g, '')}T235959` : ''}`,
+        exdates: Object.entries(ov).filter(([, o]) => o.skip).map(([nat]) => icsDT(nat, s)),
+      }));
+      for (const [nat, o] of Object.entries(ov)) if (!o.skip) {
+        lines.push(...vevent({ uid, recurId: icsDT(nat, s), date: o.date, start: toMin(o.start), end: toMin(o.end), title, desc: t.notes, remind: remindOf(t) }));
+      }
+    } else {
+      if (t.due < today) continue;
+      lines.push(...vevent({ uid, date: t.due, start: s, end: e, title, desc: t.notes, remind: remindOf(t) }));
+    }
+    push(g, uid, lines);
+  }
+  if (opts.sessions) {
+    const limit = ymd(addDays(new Date(), 14));
+    for (const s of plan.sessions) {
+      if (s.date > limit) continue;
+      const t = task(s.taskId); if (!t) continue;
+      const uid = `${s.taskId}-${s.date}-${s.start}@studyscape`;
+      push('sessions', uid, vevent({ uid, date: s.date, start: s.start, end: s.end, title: `📚 ${t.title}`, desc: `${s.label}\n${course(t.courseId).name}`, remind: state.settings.remindSessions ? [state.settings.remindSessions] : [] }));
+    }
+  }
+  if (opts.classes) for (const c of state.courses) for (const m of c.meetings || []) {
+    if (!m.days.length || toMin(m.end) <= toMin(m.start) || (c.termEnd && c.termEnd < today)) continue;
+    const from = c.termStart && c.termStart > today ? c.termStart : today, uid = `${m.id}@studyscape`;
+    push('classes', uid, vevent({
+      uid, date: firstOn(from, m.days), start: toMin(m.start), end: toMin(m.end), title: `🎓 ${c.name} ${m.kind}`, loc: m.place,
+      rrule: `FREQ=WEEKLY;BYDAY=${m.days.map(d => BYDAY[d]).join(',')}${c.termEnd ? `;UNTIL=${c.termEnd.replace(/-/g, '')}T235959` : ''}`,
+      remind: state.settings.remindClasses ? [state.settings.remindClasses] : [],
+    }));
+  }
+  return items;
+}
+
+function phoneModal() {
+  ui.phoneTab ||= 'live';
+  const tabs = `<div class="seg" style="margin-bottom:16px"><button data-act="phoneTab" data-tab="live" class="${ui.phoneTab === 'live' ? 'on' : ''}">🔄 Live sync (auto-updates)</button>
+    <button data-act="phoneTab" data-tab="file" class="${ui.phoneTab === 'file' ? 'on' : ''}">⬇ One-time file</button></div>`;
+  if (ui.phoneTab === 'live') return liveSyncModal(tabs);
+  return fileExportModal(tabs);
+}
+
+function fileExportModal(tabs) {
+  const o = ui.exportOpts ||= { deadlines: true, research: true, events: true, special: true, sessions: false, classes: false, onlyNew: true };
+  const all = exportItems({ deadlines: 1, research: 1, events: 1, special: 1, sessions: 1, classes: 1 });
+  const n = g => all.filter(i => i.group === g).length;
+  const chosen = exportItems(o), fresh = chosen.filter(i => state.exported?.[i.uid] !== i.hash);
+  const cb = (k, label, hint) => `<label class="chk"><input type="checkbox" data-xo="${k}" ${o[k] ? 'checked' : ''}><span><b>${label}</b> <em>(${n(k)})</em>${hint ? `<small>${hint}</small>` : ''}</span></label>`;
+  openModal(`<h2>📲 Reminders on your iPhone</h2>${tabs}
+    <p class="lead">Download a calendar file with your events <b>and their reminders</b>, then add it to Apple Calendar on your iPhone. It's a one-time copy: changes need a new file. <b>Live sync</b> keeps your phone updated by itself instead.</p>
+    <div class="fld">What to include</div>
+    ${cb('deadlines', 'Deadlines', 'Assignments, projects, quizzes, exams, with the reminders you picked on each one')}
+    ${cb('research', '⚗ Research blocks', 'Weekly ones repeat on your phone too')}
+    ${cb('events', '✦ Misc events', 'Weekly ones repeat on your phone too')}
+    ${cb('special', '✧ Special dates', 'All-day ones show at the top of the day on your phone too')}
+    ${cb('sessions', 'Planned study sessions (next 2 weeks)', 'Heads-up: these shift when your plan changes, so you may need to re-send them')}
+    ${cb('classes', 'Class times', 'Skip this if your classes are already in your phone calendar')}
+    <div class="fld" style="margin-top:12px">Which ones</div>
+    <label class="chk"><input type="radio" name="xnew" data-xo="onlyNew" value="1" ${o.onlyNew ? 'checked' : ''}><span><b>Only new or changed</b> <em>(${fresh.length})</em><small>Avoids doubles of things you've already added</small></span></label>
+    <label class="chk"><input type="radio" name="xnew" data-xo="onlyNew" value="0" ${!o.onlyNew ? 'checked' : ''}><span><b>Everything selected</b> <em>(${chosen.length})</em></span></label>
+    <div class="actions" style="margin:14px 0 18px"><button class="primary" data-act="doExport" ${(o.onlyNew ? fresh : chosen).length ? '' : 'disabled'}>⬇ Download calendar file</button>
+      <span class="hint">${(o.onlyNew ? fresh : chosen).length ? '' : 'Nothing new to send.'}</span></div>
+    <ol class="steps">
+      <li><b>Get the file to your iPhone.</b> Easiest: email it to yourself, or drop it in your OneDrive folder and open it from the OneDrive app.</li>
+      <li><b>Open the file on your iPhone</b>, tap <b>Add All</b>, and pick a calendar. Tip: first make a calendar called "Studyscape" in the Calendar app, so you can clear it out in one go later.</li>
+      <li><b>That's it.</b> Reminders come through as normal iPhone notifications.</li>
+    </ol>
+    <p class="hint">If you change something you already sent (like a new due date), send it again and delete the old copy in Apple Calendar.</p>
+    <div class="actions"><span class="grow"></span><button class="ghost" data-act="close">Done</button></div>`, true);
+}
+
+function buildICS(list, live) {
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Studyscape//Study Planner//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-CALNAME:Studyscape',
+    // ask subscribing apps to re-check often (a hint; the phone decides)
+    ...(live ? ['REFRESH-INTERVAL;VALUE=DURATION:PT15M', 'X-PUBLISHED-TTL:PT15M'] : []),
+    ...list.flatMap(i => i.lines.map(l => l.replace('__STAMP__', stamp))), 'END:VCALENDAR'].map(fold).join('\r\n') + '\r\n';
+}
+
+/* =========================================================
+   Live sync → iPhone calendar subscription
+   Your calendar is published as a file in a private-link
+   GitHub "secret gist". Your iPhone subscribes to its web
+   address and re-checks it by itself, so changes show up
+   without deleting/re-adding. Alarms live on the phone, so
+   reminders fire even while this laptop is hibernating.
+   The GitHub key is stored only in this browser (never in
+   backups you export).
+   ========================================================= */
+const SYNC_KEY = 'studyscape.sync';
+const sync = (() => { try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; } catch { return {}; } })();
+sync.opts ||= { deadlines: true, research: true, events: true, sessions: true, classes: true, backup: false };
+if ('timed' in sync.opts) { sync.opts.research ??= sync.opts.timed; sync.opts.events ??= sync.opts.timed; delete sync.opts.timed; }
+sync.opts.popup ??= true;
+sync.opts.special ??= true;
+const saveSync = () => localStorage.setItem(SYNC_KEY, JSON.stringify(sync));
+const SYNC_FILE = 'studyscape.ics', BACKUP_FILE = 'studyscape-backup.json';
+const syncUrl = () => sync.owner && sync.gistId ? `https://gist.githubusercontent.com/${sync.owner}/${sync.gistId}/raw/${SYNC_FILE}` : '';
+const webcalUrl = () => syncUrl().replace(/^https:/, 'webcal:');
+const hashStr = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33 + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
+
+async function gh(path, method = 'GET', body) {
+  let r;
+  try {
+    r = await fetch('https://api.github.com' + path, {
+      method,
+      headers: { Authorization: `Bearer ${sync.token}`, Accept: 'application/vnd.github+json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    const e = new Error(navigator.onLine ? "Couldn't reach GitHub. Will retry shortly." : "You're offline. Will sync when you're back online.");
+    e.retry = true; throw e;
+  }
+  if (r.status === 401) throw new Error('GitHub rejected the key (it may have expired or been deleted). Paste a new one to reconnect.');
+  if (r.status === 403 || r.status === 429) { const e = new Error('GitHub says slow down (rate limit). Will retry in a bit.'); e.retry = true; throw e; }
+  if (r.status === 404) throw Object.assign(new Error('The online calendar file was deleted on GitHub. Reconnect to make a new one.'), { gone: true });
+  if (!r.ok) { const e = new Error(`GitHub error ${r.status}. Will retry.`); e.retry = true; throw e; }
+  return { json: method === 'DELETE' ? null : await r.json(), scopes: r.headers.get('x-oauth-scopes') || '' };
+}
+
+function syncPayload() {
+  const items = exportItems(sync.opts), ics = buildICS(items, true);
+  const files = { [SYNC_FILE]: { content: ics } };
+  if (sync.opts.backup) files[BACKUP_FILE] = { content: JSON.stringify(state) };
+  // hash ignores the timestamp so we only upload real changes
+  const hash = hashStr(ics.replace(/DTSTAMP:\S+/g, '') + (sync.opts.backup ? files[BACKUP_FILE].content : ''));
+  return { files, hash, items };
+}
+
+async function connectSync(token) {
+  sync.token = token.trim(); sync.lastError = null;
+  const me = await gh('/user');
+  if (me.scopes && !me.scopes.split(/,\s*/).includes('gist')) throw new Error('That key doesn\'t have the "gist" permission. Make a new one with only "gist" ticked.');
+  sync.owner = me.json.login;
+  const { files, hash } = syncPayload();
+  const g = await gh('/gists', 'POST', { description: 'Studyscape calendar (auto-updated)', public: false, files });
+  sync.gistId = g.json.id; sync.lastHash = hash; sync.lastItems = snapItems(syncPayload().items); sync.lastSync = Date.now(); sync.lastError = null;
+  saveSync(); syncBadge();
+}
+
+let syncing = false, syncTimer = null, retryTimer = null;
+async function pushSync(force) {
+  if (!sync.token || !sync.gistId || syncing) return;
+  const { files, hash } = syncPayload();
+  if (!force && hash === sync.lastHash) return;
+  const { items } = syncPayload();
+  if (!navigator.onLine) {
+    sync.lastError = "You're offline. Will sync when you're back online."; saveSync(); syncBadge();
+    syncPop('err', 'Saved on this laptop', "You're offline, so your phone will get it once you're back online.");
+    return;
+  }
+  syncing = true; syncBadge();
+  syncPop('busy', 'Sending to your phone…', changeSummary(items));
+  try {
+    await gh(`/gists/${sync.gistId}`, 'PATCH', { files });
+    const summary = changeSummary(items);
+    sync.lastHash = hash; sync.lastSync = Date.now(); sync.lastError = null; sync.lastItems = snapItems(items);
+    syncPop('ok', '✓ Sent to your phone', summary + '<small>Your iPhone picks it up next time it checks the calendar.</small>');
+  } catch (e) {
+    sync.lastError = e.message;
+    syncPop('err', "⚠ Couldn't update your phone", esc(e.message) + '<small>Your change is safe on this laptop.</small>');
+    if (e.gone) { sync.gistId = null; }
+    if (e.retry) { clearTimeout(retryTimer); retryTimer = setTimeout(() => pushSync(), 2 * 60_000); }
+  } finally {
+    syncing = false; saveSync(); syncBadge();
+    if (!$('#modal').classList.contains('hidden') && $('#liveSync')) liveSyncModal();
+  }
+}
+// called after every change (debounced so rapid edits become one upload)
+function queueSync() {
+  if (!sync.token || !sync.gistId) return;
+  clearTimeout(syncTimer); syncTimer = setTimeout(() => pushSync(), 4000);
+  syncBadge(true);
+}
+
+// remember what the phone has, so the popup can say what changed
+const snapItems = items => Object.fromEntries(items.map(i => [i.uid, [hashStr(i.hash.replace(/DTSTAMP:[^|]+/g, '')), i.title, i.group]]));
+function changeSummary(items) {
+  const prev = sync.lastItems; if (!prev) return '';
+  const now = snapItems(items), out = [];
+  for (const [uid, [h, title, g]] of Object.entries(now)) {
+    if (!prev[uid]) out.push(['add', title, g]); else if (prev[uid][0] !== h) out.push(['upd', title, g]);
+  }
+  for (const [uid, [, title, g]] of Object.entries(prev)) if (!now[uid]) out.push(['del', title, g]);
+  if (!out.length) return '';
+  // study sessions shuffle a lot: list real items first, then summarise sessions as a count
+  const main = out.filter(c => c[2] !== 'sessions'), ses = out.filter(c => c[2] === 'sessions');
+  const icon = { add: '<i class="sp-add">＋</i>', upd: '<i class="sp-upd">↻</i>', del: '<i class="sp-del">−</i>' };
+  const rows = main.slice(0, 4).map(([k, t]) => `<li>${icon[k]}${esc(t)}</li>`);
+  if (main.length > 4) rows.push(`<li class="muted">…and ${main.length - 4} more</li>`);
+  if (ses.length) rows.push(`<li><i class="sp-upd">↻</i>${ses.length} study session${ses.length > 1 ? 's' : ''} re-planned</li>`);
+  return `<ul>${rows.join('')}</ul>`;
+}
+let syncPopTimer;
+function syncPop(kind, title, body = '') {
+  if (sync.opts.popup === false) return;
+  let el = $('#syncPop');
+  if (!el) { el = document.createElement('div'); el.id = 'syncPop'; el.title = 'Open phone sync'; document.body.appendChild(el); el.addEventListener('click', e => { if (e.target.closest('.sp-x')) { el.classList.remove('show'); return; } el.classList.remove('show'); ui.phoneTab = 'live'; phoneModal(); }); }
+  el.className = `syncpop ${kind} show`;
+  el.innerHTML = `<button class="sp-x" title="Dismiss">×</button><div class="sp-h"><span class="sp-ic">📲</span><b>${title}</b></div>${body ? `<div class="sp-b">${body}</div>` : ''}`;
+  clearTimeout(syncPopTimer);
+  if (kind !== 'busy') syncPopTimer = setTimeout(() => el.classList.remove('show'), kind === 'err' ? 9000 : 5500);
+}
+
+function syncBadge(pending) {
+  const b = $('[data-act=phone]'); if (!b) return;
+  let dot = '';
+  if (sync.gistId) {
+    const st = syncing || pending ? 'busy' : sync.lastError ? 'err' : 'ok';
+    dot = `<i class="sdot ${st}" title="${st === 'ok' ? 'Live sync: up to date' : st === 'busy' ? 'Live sync: updating…' : 'Live sync: ' + esc(sync.lastError)}"></i>`;
+  }
+  b.innerHTML = `📲 Phone${dot}`;
+}
+const agoText = t => { if (!t) return 'never'; const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} hr ago` : `${Math.round(m / 1440)} days ago`; };
+
+function liveSyncModal(tabs) {
+  tabs ||= `<div class="seg" style="margin-bottom:16px"><button data-act="phoneTab" data-tab="live" class="on">🔄 Live sync (auto-updates)</button><button data-act="phoneTab" data-tab="file">⬇ One-time file</button></div>`;
+  const sc = $('#modal').classList.contains('hidden') ? 0 : $('#modalCard').scrollTop;
+  const o = sync.opts;
+  const all = exportItems({ deadlines: 1, research: 1, events: 1, special: 1, sessions: 1, classes: 1 });
+  const n = g => all.filter(i => i.group === g).length;
+  const cb = (k, label, hint, count = true) => `<label class="chk"><input type="checkbox" data-so="${k}" ${o[k] ? 'checked' : ''}><span><b>${label}</b>${count ? ` <em>(${n(k)})</em>` : ''}${hint ? `<small>${hint}</small>` : ''}</span></label>`;
+  const what = `<div class="fld" style="margin-top:14px">What your phone gets</div>
+    ${cb('deadlines', 'Deadlines', 'With the reminders you picked on each one')}
+    ${cb('research', '⚗ Research blocks', 'Auto-placed research shows at its current time')}
+    ${cb('events', '✦ Misc events', 'Repeating ones repeat on your phone too')}
+    ${cb('special', '✧ Special dates', 'All-day ones show at the top of the day on your phone too')}
+    ${cb('sessions', 'Planned study sessions (next 2 weeks)', 'Safe to include here: when your plan shifts, your phone just updates')}
+    ${cb('classes', 'Class times', 'Untick if your classes are already in your phone calendar')}
+    ${cb('popup', '💬 Show a popup each time my phone is updated', 'Lists what was added, changed or removed', false)}
+    ${cb('backup', '☁ Also keep an online backup of all my planner data', 'Saves a full copy next to the calendar file, so a wiped browser can be restored. Anyone with the private link could read it.', false)}`;
+
+  let body;
+  if (!sync.gistId) {
+    body = `<p class="lead">Your iPhone <b>subscribes</b> to a private web address. The planner keeps the file at that address updated whenever you change something, and your phone checks it by itself, so you never delete or re-add anything. Reminders are stored on the phone, so they still go off while this laptop is hibernating.</p>
+      <ol class="steps">
+        <li><b>Make a free GitHub account</b> at <a href="https://github.com/signup" target="_blank" rel="noopener">github.com/signup</a>, or sign in if you have one. GitHub only stores the file.</li>
+        <li><b>Create an access key</b> on <a href="https://github.com/settings/tokens/new?scopes=gist&description=Studyscape%20calendar" target="_blank" rel="noopener">this page</a>. The link pre-ticks <b>only "gist"</b>, so the key can't touch anything else. For <b>Expiration</b>, pick <b>No expiration</b> (or a long one; when it expires, sync stops until you paste a new key). Click <b>Generate token</b> and copy it (it starts with <code>ghp_</code>).</li>
+        <li><b>Paste it here</b> and click Connect. The key is saved only in this browser on this laptop.</li>
+      </ol>
+      <div class="workrow" style="margin:6px 0 4px"><input type="password" id="ghToken" placeholder="ghp_…" autocomplete="off" style="flex:1;min-width:220px">
+        <button class="primary" data-act="syncConnect">Connect</button></div>
+      ${sync.lastError ? `<p class="syncerr">⚠ ${esc(sync.lastError)}</p>` : ''}
+      ${what}`;
+  } else {
+    const st = syncing ? '🔄 Updating…' : sync.lastError ? `⚠ ${esc(sync.lastError)}` : `✓ Up to date · last upload ${agoText(sync.lastSync)}`;
+    body = `<div class="syncstat ${sync.lastError ? 'err' : 'ok'}"><b>${st}</b>
+        <span>Connected to GitHub as <b>${esc(sync.owner)}</b>. Changes upload a few seconds after you make them, and again whenever the laptop wakes up.</span>
+        <div class="actions" style="margin-top:8px"><button class="ghost sm" data-act="syncNow">Sync now</button><span class="grow"></span>
+          <button class="ghost sm" data-act="syncDisconnect">Disconnect</button><button class="ghost sm danger" data-act="syncDelete">Disconnect & delete online copy</button></div></div>
+      <div class="fld" style="margin-top:14px">Your subscription address</div>
+      <div class="workrow"><input type="text" readonly value="${esc(webcalUrl())}" id="subUrl" style="flex:1;min-width:240px;font-size:12px">
+        <button class="ghost sm" data-act="copySub">Copy</button>
+        <a class="ghost sm" style="text-decoration:none;display:inline-block" href="mailto:?subject=${encodeURIComponent('Studyscape calendar link')}&body=${encodeURIComponent('Subscribe on iPhone: ' + webcalUrl() + '\n\nIf tapping does nothing, copy it into Settings > Calendar > Accounts > Add Account > Other > Add Subscribed Calendar.')}">Email it to me</a></div>
+      <p class="hint" style="margin-top:4px">Private link: only someone who has this exact address can see it. Don't post it publicly.</p>
+      <div class="fld" style="margin-top:14px">Add it to your iPhone (once)</div>
+      <ol class="steps">
+        <li>Get the address to your phone: click <b>Email it to me</b> (or copy it into a note or message to yourself).</li>
+        <li>On the iPhone, open <b>Settings → Apps → Calendar → Calendar Accounts → Add Account → Other → Add Subscribed Calendar</b> (on older iOS: <b>Settings → Calendar → Accounts</b>). Paste the address, tap <b>Next</b>.</li>
+        <li>On the next screen make sure <b>Remove Alerts</b> (sometimes "Remove Alarms") is <b>OFF</b>, otherwise your reminders are stripped. Tap <b>Save</b>.</li>
+        <li>Optional: under <b>Settings → … → Calendar Accounts → Fetch New Data</b>, a shorter fetch interval makes changes reach your phone sooner.</li>
+      </ol>
+      <p class="hint">If you'd added a one-time file before, delete that old copy in Apple Calendar so you don't see everything twice.</p>
+      ${what}`;
+  }
+  openModal(`<h2>📲 Reminders on your iPhone</h2>${tabs}<div id="liveSync">${body}</div>
+    <div class="actions" style="margin-top:14px"><span class="grow"></span><button class="ghost" data-act="close">Done</button></div>`, true);
+  $('#modalCard').scrollTop = sc;
+}
+
+function doExport() {
+  const o = ui.exportOpts, chosen = exportItems(o);
+  const list = o.onlyNew ? chosen.filter(i => state.exported?.[i.uid] !== i.hash) : chosen;
+  if (!list.length) return;
+  const body = buildICS(list);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([body], { type: 'text/calendar' }));
+  a.download = `studyscape-${todayStr()}.ics`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  state.exported ||= {};
+  for (const i of list) state.exported[i.uid] = i.hash;
+  save();
+  toast(`Saved ${list.length} item${list.length > 1 ? 's' : ''} to your Downloads. Now open it on your iPhone.`);
+  phoneModal();
+}
+
+Object.assign(actions, {
+  phone: () => phoneModal(),
+  doExport: () => doExport(),
+  enableNotif: async () => {
+    if (!('Notification' in window)) return toast('This browser can\'t show system pop-ups. In-app alerts will still work.');
+    try { await Notification.requestPermission(); } catch { }
+    const s = $('#notifStatus'); if (s) s.textContent = notifStatusText();
+    toast(Notification.permission === 'granted' ? '🔔 Pop-ups on' : 'Pop-ups not allowed. In-app alerts will still work.');
+  },
+  testRemind: () => fireReminder({ key: 'test|' + Date.now(), at: nowAbs(), startAbs: nowAbs() + 10, title: 'Test reminder', sub: 'This is what your reminders look like', color: '#22d3ee' }),
+});
+Object.assign(actions, {
+  phoneTab: el => { ui.phoneTab = el.dataset.tab; phoneModal(); },
+  syncConnect: async el => {
+    const token = $('#ghToken')?.value || '';
+    if (!/^(ghp_|github_pat_|gho_)\w+/.test(token.trim())) return toast('That doesn\'t look like a GitHub key (it should start with ghp_)');
+    el.disabled = true; el.textContent = 'Connecting…';
+    try { await connectSync(token); toast('🔄 Live sync is on! Now add the address to your iPhone.'); }
+    catch (e) { sync.token = null; sync.lastError = e.message; saveSync(); }
+    liveSyncModal();
+  },
+  syncNow: () => { sync.lastError = null; pushSync(true); toast('Uploading…'); },
+  copySub: async () => {
+    const v = webcalUrl();
+    try { await navigator.clipboard.writeText(v); } catch { $('#subUrl').select(); document.execCommand('copy'); }
+    toast('Address copied');
+  },
+  syncDisconnect: () => {
+    if (!confirm('Stop live sync from this laptop? Your phone keeps the last version it downloaded, but it won\'t get updates.')) return;
+    Object.assign(sync, { token: null, gistId: null, owner: null, lastHash: null, lastError: null }); saveSync(); syncBadge(); liveSyncModal();
+  },
+  syncDelete: async () => {
+    if (!confirm('Delete the online calendar file from GitHub and stop syncing? Your phone\'s subscription will stop working; remove it in iPhone Settings too.')) return;
+    try { await gh(`/gists/${sync.gistId}`, 'DELETE'); } catch (e) { if (!e.gone) return toast(e.message); }
+    Object.assign(sync, { token: null, gistId: null, owner: null, lastHash: null, lastError: null }); saveSync(); syncBadge(); liveSyncModal();
+    toast('Online copy deleted');
+  },
+});
+document.addEventListener('change', e => {
+  const k = e.target.dataset?.so; if (!k) return;
+  sync.opts[k] = e.target.checked; saveSync(); liveSyncModal(); queueSync();
+});
+
+/* Hibernate / sleep / offline handling.
+   Everything is saved to this browser the instant you change it, so
+   hibernating can't lose edits. On wake we catch up: re-check
+   reminders and re-upload the calendar (the study plan may have shifted). */
+let lastTick = Date.now();
+function onWake(reason) {
+  render();
+  checkReminders();
+  if (sync.gistId) { sync.lastError = null; pushSync(); }
+}
+setInterval(() => {
+  const now = Date.now();
+  if (now - lastTick > 3 * 60_000) onWake('resume');   // timers were frozen → we just woke up
+  lastTick = now;
+}, 30_000);
+window.addEventListener('online', () => onWake('online'));
+document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - (sync.lastSync || 0) > 10 * 60_000) onWake('visible'); });
+// the plan reflows over time (missed sessions move), so refresh the phone copy every 30 min while open
+setInterval(() => pushSync(), 30 * 60_000);
+
+document.addEventListener('change', e => {
+  const k = e.target.dataset?.xo; if (!k) return;
+  ui.exportOpts[k] = e.target.type === 'radio' ? e.target.value === '1' : e.target.checked;
+  const sc = $('#modalCard').scrollTop; phoneModal(); $('#modalCard').scrollTop = sc;
+});
+
+/* ---------- go ---------- */
+render();
+checkReminders();
+syncBadge();
+if (sync.gistId) setTimeout(() => pushSync(), 3000);   // catch up on open (e.g. after a restart)
+setInterval(() => { if ($('#pop').classList.contains('hidden') && $('#modal').classList.contains('hidden') && !drag) render(); }, 60_000);
+setInterval(checkReminders, 20_000);
