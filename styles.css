@@ -625,3 +625,8 @@ ul.impact li { padding: 8px 10px; border-radius: 10px; background: rgba(255,93,1
 #futureBar button { white-space: nowrap; flex-shrink: 0; }
 .occedit .workrow { flex-wrap: nowrap; gap: 6px; }
 .occedit .workrow input { width: 104px; padding: 6px 8px; }
+.mblk .mrow { background: transparent; border-left-width: 2px; padding: 1px 6px; }
+.mblk .mrow b { font-size: 11px; font-weight: 500; }
+.mblk .mrow span { font-size: 10px; }
+.mblk > .b-title, .mblk > .b-time { flex-shrink: 0; }
+#pop .occedit .workrow { flex-wrap: wrap; }

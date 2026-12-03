@@ -207,10 +207,23 @@ function fixedOccurrencesOn(key) {
   for (const t of state.tasks) {
     if (!isTimed(t.type) || t.allDay) continue;
     const ov = t.ov || {};
-    if (!isFlex(t) && naturalOn(t, key) && !ov[key]) { const b = baseTime(t, key); out.push({ t, nat: key, start: toMin(b.start), end: toMin(b.end) }); }
+    if (!isFlex(t) && naturalOn(t, key) && !ov[key]) { const b = baseTime(t, key); out.push({ t, nat: key, start: toMin(b.start), end: toMin(b.end), claim: !!t.claim && !isRepeating(t) }); }
     for (const [nat, o] of Object.entries(ov)) {
-      if (!o.skip && o.date === key) out.push({ t, nat, start: toMin(o.start), end: toMin(o.end), moved: true });
+      if (!o.skip && o.date === key) out.push({ t, nat, start: toMin(o.start), end: toMin(o.end), moved: true, claim: !!o.claim });
     }
+  }
+  return out;
+}
+
+/* When you drag an event (or set its time by hand) the free-time block it lands in is given to it for
+   that day: study sessions and auto-placed research go to other blocks or days. */
+function claimedOn(key) {
+  const avail = (state.availability[parse(key).getDay()] || []).map(w => [toMin(w.start), toMin(w.end)]).filter(([a, b]) => b > a);
+  const out = [];
+  for (const o of fixedOccurrencesOn(key)) {
+    if (!o.claim) continue;
+    out.push([o.start, o.end]);
+    for (const [a, b] of avail) if (a < o.end && o.start < b) out.push([a, b]);
   }
   return out;
 }
@@ -229,6 +242,7 @@ function flexOn(key) {
   const busy = [
     ...meetingsOn(key).map(x => [x.start - buf, x.end + buf]),
     ...fixedOccurrencesOn(key).map(o => [o.start, o.end]),
+    ...claimedOn(key),
     ...[...state.log, ...(state.pins || []), ...state.skips].filter(b => b.date === key).map(b => [toMin(b.start), toMin(b.end)]),
   ];
   const avail = (state.availability[parse(key).getDay()] || []).map(w => [toMin(w.start), toMin(w.end)]);
@@ -271,6 +285,7 @@ function freeOn(key, extra = []) {
   return subtract(ivs, [
     ...meetingsOn(key).map(x => [x.start - buf, x.end + buf]),
     ...occurrencesOn(key).map(o => [o.start, o.end]),
+    ...claimedOn(key),
     ...extra,
   ]);
 }
@@ -793,7 +808,7 @@ function mergedItem(g, cur, y, height) {
   const colorOf = o => o.t.courseId ? course(o.t.courseId).color : TYPES[o.t.type].color;
   const label = { research: 'research blocks', event: 'misc events', special: 'special dates' }[type] || 'items';
   return { s: cur.s, e: cur.e, r: st => `<div class="blk occ ${type} mblk" style="--c:${colorOf(os[0])};top:${y(cur.s) + 1}px;height:${y(cur.e) - y(cur.s) - 3}px;${st}">
-    <div class="b-course">${n} ${label} · ${fmt(cur.s)} – ${fmt(cur.e)}</div>
+    <div class="b-course">${n} ${label}</div><div class="b-title">${os.map(o => esc(o.t.title)).join(' + ')}</div><div class="b-time">${fmt(cur.s)} – ${fmt(cur.e)}</div>
     ${os.map(o => `<div class="mrow" data-occ="${o.t.id}|${o.nat}" data-drag="occ" data-dur="${o.end - o.start}" data-start="${o.start}" data-top="${y(o.start) + 1}" style="--c:${colorOf(o)}">
       <b>${esc(o.t.title)}</b><span>${fmt(o.start)} – ${fmt(o.end)}</span></div>`).join('')}</div>` };
 }
@@ -889,17 +904,18 @@ function showPop(target) {
       <p class="muted">${prettyDate(o.date)} · ${fmt(toMin(o.start))} – ${fmt(toMin(o.end))}</p>
       ${rep ? `<p class="muted">${isFlex(t) ? `${dur(t.mins)} every` : 'Every'} ${rep}${t.until ? ` until ${prettyDate(t.until)}` : ''}${t.ov?.[nat] ? ' · this one was moved' : ''}</p>` : ''}
       ${span ? `<p class="muted">${span}</p>` : ''}
+      ${(t.ov?.[nat]?.claim || (t.claim && !isRepeating(t))) ? `<p class="muted">🔒 You placed this, so its free-time block is kept clear that day.</p>` : ''}
       ${fp ? `<p class="muted">✨ Auto-placed in an open gap. It shifts if something else takes this time.</p>` : ''}
       ${t.notes ? `<p style="margin-top:8px">📝 ${esc(t.notes)}</p>` : ''}
       ${popGoals(o.date, t.type === 'research' ? [t.id, t.courseId] : [])}
-      <div class="occedit hidden" id="occEdit">
+      <div class="occedit" id="occEdit">
         <div class="workrow"><input type="time" id="oeStart" value="${o.start}"><span class="unit">to</span><input type="time" id="oeEnd" value="${o.end}"></div>
         <div class="pa" style="margin-top:8px"><button class="primary sm" data-act="occTimeSave" data-occ="${t.id}|${nat}" data-scope="day">${rep || span || isFlex(t) ? 'Just this day' : 'Save'}</button>
           ${rep || span || isFlex(t) ? `<button class="ghost sm" data-act="occTimeSave" data-occ="${t.id}|${nat}" data-scope="future">${futureLabel(t, nat)}</button>` : ''}</div>
       </div>
       <div class="pa"><button class="ghost" data-act="openTask" data-task="${t.id}">Edit</button>
-        <button class="ghost" data-act="occTimeEdit">🕑 Change time</button>
         ${rep || span ? `<button class="ghost" data-act="skipOcc" data-occ="${t.id}|${nat}">Skip this one</button>` : ''}
+        ${t.claim && !isRepeating(t) ? `<button class="ghost" data-act="unclaim" data-task="${t.id}">Let study use the rest</button>` : ''}
         ${t.ov?.[nat] ? `<button class="ghost" data-act="resetOcc" data-occ="${t.id}|${nat}">${isFlex(t) ? 'Auto-place again' : 'Put back'}</button>` : ''}</div>
       <p class="hint" style="margin-top:8px">Tip: drag the box to move it.</p>`;
   } else if (target.dataset.sid) {
@@ -912,6 +928,8 @@ function showPop(target) {
       <p class="muted">Due ${prettyDate(t.due)} at ${fmt(toMin(t.dueTime))} · ${dur(left)} of work left</p>
       ${t.notes ? `<p style="margin-top:8px">📝 ${esc(t.notes)}</p>` : ''}
       ${popGoals(s.date, [t.courseId])}
+      <div class="occedit"><div class="workrow"><input type="time" id="seStart" value="${hm(s.start)}"><span class="unit">to</span><input type="time" id="seEnd" value="${hm(s.end)}">
+        <button class="ghost sm" data-act="sesTimeSave" data-id="${s.id}">Set time</button></div></div>
       <div class="pa"><button class="primary" data-act="doneS" data-id="${s.id}">✓ Done</button>
         <button class="ghost" data-act="skipS" data-id="${s.id}">Can't make it</button>
         ${s.pinned ? `<button class="ghost" data-act="unpin" data-id="${s.id}">Unpin</button>` : ''}
@@ -1254,6 +1272,12 @@ const actions = {
     state.pins = state.pins.filter(p => p.id !== s.pinId);
     save(); hidePop(); render(); toast('Unpinned. The planner will pick the time again.');
   },
+  sesTimeSave: el => {
+    const s = findSession(el.dataset.id); if (!s) return;
+    const st = toMin($('#seStart').value), en = toMin($('#seEnd').value);
+    if (!(en > st)) return toast('The end time needs to be after the start time');
+    hidePop(); placeSession(s, { date: s.date, start: hm(st), end: hm(en) });
+  },
   occTimeEdit: () => { $('#occEdit')?.classList.toggle('hidden'); $('#oeStart')?.focus(); },
   occTimeSave: el => {
     const [tid, nat] = el.dataset.occ.split('|'), t = task(tid); if (!t) return;
@@ -1263,9 +1287,9 @@ const actions = {
     const when = { date: ov && !ov.skip ? ov.date : nat, start: hm(st), end: hm(en) };
     hidePop();
     if (el.dataset.scope === 'future') return tryFuture(t, nat, when, true);
-    setOccTime(t, nat, when);
+    const bumped = setOccTime(t, nat, when);
     save(); render();
-    if (isRepeating(t)) offerFuture(t, nat, when); else toast(`${t.title} now ${fmt(st)} – ${fmt(en)}`);
+    if (isRepeating(t)) offerFuture(t, nat, when); else toast(`${t.title} now ${fmt(st)} – ${fmt(en)}. That block is kept free for it${bumped ? `; ${bumped} pinned session${bumped > 1 ? 's' : ''} re-planned` : ''}.`);
   },
   futureNo: () => { $('#futureBar')?.classList.remove('show'); ui.pendingFuture = null; },
   futureYes: () => {
@@ -1283,6 +1307,7 @@ const actions = {
     (t.ov ||= {})[nat] = { skip: true };
     save(); hidePop(); render(); toast(`Skipped ${t.title} on ${prettyDate(nat)}`);
   },
+  unclaim: el => { const t = task(el.dataset.task); if (t) { delete t.claim; save(); hidePop(); render(); toast('The rest of that block is open for study again'); } },
   resetOcc: el => {
     const [tid, nat] = el.dataset.occ.split('|'), t = task(tid);
     delete t.ov[nat];
@@ -1462,32 +1487,59 @@ function commitDrag(d) {
   const when = { date: key, start: hm(start), end: hm(end) };
   if (d.kind === 'sid') {
     const s = findSession(d.el.dataset.sid); if (!s) return render();
-    if (dayNum(key) * 1440 + end <= nowAbs()) { render(); return toast('That time has already passed. Use ✓ Done if you did it.'); }
-    if (s.pinned) Object.assign(state.pins.find(p => p.id === s.pinId), when);
-    else (state.pins ||= []).push({ id: uid(), taskId: s.taskId, ...when });
-    toast(`📌 Moved to ${prettyDate(key)} ${fmt(start)}. Your other sessions plan around it.`);
+    placeSession(s, when);
+    return;
   } else if (d.kind === 'log') {
     const l = state.log.find(x => x.id === d.el.dataset.log); if (l) Object.assign(l, when);
     toast('Moved');
   } else if (d.kind === 'occ') {
     const [tid, nat] = d.el.dataset.occ.split('|'), t = task(tid); if (!t) return render();
-    setOccTime(t, nat, when);
+    const bumped = setOccTime(t, nat, when);
     save(); render();
     if (isRepeating(t)) offerFuture(t, nat, when, d.resize);
-    else toast(d.resize ? `${t.title} is now ${dur(d.dur)}` : `Moved ${t.title}`);
+    else toast(`${d.resize ? `${t.title} is now ${dur(d.dur)}` : `Moved ${t.title}`}. That block is kept free for it${bumped ? `; ${bumped} pinned session${bumped > 1 ? 's were' : ' was'} re-planned` : ''}.`);
     return;
   }
   save(); render();
+}
+
+/* Pin a study session at a time. If it touches or overlaps another session for the same item that day,
+   they become one continuous block. */
+function placeSession(s, when) {
+  const st = toMin(when.start), en = toMin(when.end);
+  if (dayNum(when.date) * 1440 + en <= nowAbs()) { render(); return toast('That time has already passed. Use ✓ Done if you did it.'); }
+  state.pins ||= [];
+  let pin = s.pinned ? state.pins.find(p => p.id === s.pinId) : null;
+  if (pin) Object.assign(pin, when); else state.pins.push(pin = { id: uid(), taskId: s.taskId, ...when });
+  const gap = Math.max(15, state.settings.breakMin || 0);
+  let lo = st, hi = en, merged = 0, grew = true;
+  while (grew) {
+    grew = false;
+    for (const x of plan.sessions) {
+      if (x.taskId !== s.taskId || x.date !== when.date || x.id === s.id || (x.pinned && x.pinId === pin.id) || x.mergedInto === pin.id) continue;
+      if (x.start <= hi + gap && lo <= x.end + gap) {
+        lo = Math.min(lo, x.start); hi = Math.max(hi, x.end); merged++; grew = true;
+        x.mergedInto = pin.id;
+        if (x.pinned) state.pins = state.pins.filter(p => p.id !== x.pinId);
+      }
+    }
+  }
+  Object.assign(pin, { start: hm(lo), end: hm(hi) });
+  save(); render();
+  toast(merged ? `📌 Joined into one ${dur(hi - lo)} block, ${fmt(lo)} – ${fmt(hi)}` : `📌 Moved to ${prettyDate(when.date)} ${fmt(st)}. Your other sessions plan around it.`);
 }
 
 /* ---------- changing one day's time, and carrying it to future days ---------- */
 const isRepeating = t => !!(t.repeat?.length || isFlex(t) || multiDay(t));
 function setOccTime(t, nat, when) {
   if (isRepeating(t)) {
-    const b = baseTime(t, nat);
-    if (!isFlex(t) && when.date === nat && when.start === b.start && when.end === b.end) delete t.ov?.[nat];
-    else (t.ov ||= {})[nat] = when;
-  } else Object.assign(t, { due: when.date, dueTime: when.start, start: when.start, end: when.end });
+    // claim: this day's free-time block now belongs to it (it keeps its usual spot if put back exactly)
+    (t.ov ||= {})[nat] = { ...when, claim: true };
+  } else Object.assign(t, { due: when.date, dueTime: when.start, start: when.start, end: when.end, claim: true });
+  // study sessions you'd pinned right where it now sits go back to the planner
+  const st = toMin(when.start), en = toMin(when.end), before = (state.pins || []).length;
+  if (t.type !== 'special' || !t.allDay) state.pins = (state.pins || []).filter(p => !(p.date === when.date && toMin(p.start) < en && st < toMin(p.end)));
+  return before - (state.pins || []).length;
 }
 function futureLabel(t, nat) {
   if (isFlex(t)) return 'Use this length every day';
@@ -1503,7 +1555,7 @@ function applyFuture(t, nat, when) {
   else t.timeFrom = [...(t.timeFrom || []).filter(c => c.from < nat), { from: nat, start: when.start, end: when.end }];
   // future one-off changes that only moved the time on the same day now follow the new time
   for (const [k, o] of Object.entries(t.ov || {})) if (k >= nat && !o.skip && o.date === k && k !== nat) delete t.ov[k];
-  if (when.date === nat) delete t.ov?.[nat];
+  if (when.date === nat && !t.ov?.[nat]?.claim) delete t.ov?.[nat];
 }
 /* Would this change wreck the plan? Compares the next 8 weeks before vs after:
    deadlines that would no longer fit, clashes with classes, research days that can't be placed. */
