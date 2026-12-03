@@ -194,13 +194,20 @@ const naturalOn = (t, key) => t.repeat?.length
   : key === t.due;
 const isFlex = t => t.type === 'research' && t.flex;
 
+// the time a repeating block normally runs on a date; "from this day on" changes win for later dates
+function baseTime(t, key) {
+  let start = t.start, end = t.end;
+  for (const c of t.timeFrom || []) if (c.from <= key) { start = c.start; end = c.end; }
+  return { start, end };
+}
+
 // fixed-time research blocks & misc events on a date (weekly repeats, plus single moved ones)
 function fixedOccurrencesOn(key) {
   const out = [];
   for (const t of state.tasks) {
     if (!isTimed(t.type) || t.allDay) continue;
     const ov = t.ov || {};
-    if (!isFlex(t) && naturalOn(t, key) && !ov[key]) out.push({ t, nat: key, start: toMin(t.start), end: toMin(t.end) });
+    if (!isFlex(t) && naturalOn(t, key) && !ov[key]) { const b = baseTime(t, key); out.push({ t, nat: key, start: toMin(b.start), end: toMin(b.end) }); }
     for (const [nat, o] of Object.entries(ov)) {
       if (!o.skip && o.date === key) out.push({ t, nat, start: toMin(o.start), end: toMin(o.end), moved: true });
     }
@@ -686,7 +693,7 @@ function renderWeek() {
         <div class="b-course">${esc(x.m.kind)}${x.m.place ? ' · ' + esc(x.m.place) : ''}</div><div class="b-title">${esc(x.c.name || 'Class')}</div>
         <div class="b-time">${fmt(x.start)} – ${fmt(x.end)}</div></div>`;
     } });
-    for (const o of occurrencesOn(key)) items.push({ s: o.start, e: o.end, r: st => occBlock(o, key, y, st) });
+    for (const o of occurrencesOn(key)) items.push({ s: o.start, e: o.end, grp: 'occ:' + o.t.type, o, r: st => occBlock(o, key, y, st) });
     for (const l of state.log.filter(l => l.date === key)) {
       const t = task(l.taskId); if (!t) continue;
       const s = toMin(l.start), e = toMin(l.end);
@@ -714,12 +721,12 @@ function renderWeek() {
       // hand-ins end at the due time; quizzes/exams start at their time
       const top = work ? Math.max(0, yy - boxH) : Math.max(0, Math.min(yy, height - boxH));
       const sMin = H0 * 60 + top / PPM;
-      items.push({ s: sMin, e: sMin + boxH / PPM, r: st => `<div class="duebox u-${urgency(t)} ${t.done ? 'done' : ''} ${soon ? 'soon' : ''}" data-task="${t.id}" style="--c:${c.color};top:${top}px;height:${boxH}px;${st}"
+      items.push({ s: sMin, e: sMin + boxH / PPM, grp: 'due:' + word, t, word, r: st => `<div class="duebox u-${urgency(t)} ${t.done ? 'done' : ''} ${soon ? 'soon' : ''}" data-task="${t.id}" style="--c:${c.color};top:${top}px;height:${boxH}px;${st}"
         title="${esc(t.title)} · ${TYPES[t.type].label} · ${fmt(dm)}">
         <div class="dw">${word}</div><div class="dt">${esc(t.title)}</div><div class="dtm">${work ? 'by' : 'at'} ${fmt(dm)}</div></div>` });
       if (!t.done) html += `<div class="dl" style="--c:${c.color};top:${yy}px"></div>`;
     }
-    for (const it of layoutLanes(items)) {
+    for (const it of layoutLanes(mergeSame(items, y, height))) {
       const st = it.n > 1
         ? `left:calc(4px + (100% - 8px) * ${it.lane} / ${it.n});width:calc((100% - 8px) / ${it.n} - 2px);right:auto`
         : '';
@@ -751,6 +758,46 @@ function chip(t) {
     ${isWork(t.type) && !t.done ? '<b class="duetag">DUE</b>' : `<span class="ic">${TYPES[t.type].icon}</span>`}${esc(t.title)}</div>`;
 }
 
+/* Same kind of thing at the same time (two misc events, two things DUE at 11:59) → one box listing both,
+   instead of squeezing them side by side. */
+const URG_ORDER = ['today', 'soon', 'week', 'later', 'done'];
+function mergeSame(items, y, height) {
+  const out = items.filter(i => !i.grp), byG = {};
+  for (const i of items) if (i.grp) (byG[i.grp] ||= []).push(i);
+  for (const [g, list] of Object.entries(byG)) {
+    list.sort((a, b) => a.s - b.s);
+    let cur = null;
+    const flush = () => { if (cur) out.push(cur.m.length > 1 ? mergedItem(g, cur, y, height) : cur.m[0]); cur = null; };
+    for (const i of list) {
+      if (cur && i.s < cur.e) { cur.m.push(i); cur.e = Math.max(cur.e, i.e); }
+      else { flush(); cur = { s: i.s, e: i.e, m: [i] }; }
+    }
+    flush();
+  }
+  return out;
+}
+function mergedItem(g, cur, y, height) {
+  const n = cur.m.length;
+  if (g.startsWith('due:')) {
+    const ts = cur.m.map(i => i.t), word = cur.m[0].word, work = isWork(ts[0].type);
+    const u = URG_ORDER.find(k => ts.some(t => urgency(t) === k)) || 'later';
+    const soon = ts.some(t => !t.done && dueAbs(t) > nowAbs() && dueAbs(t) - nowAbs() < 1440);
+    const boxH = Math.max(y(cur.e) - y(cur.s), 30 + n * 30);
+    const top = Math.max(0, Math.min(y(cur.s), height - boxH));
+    const s = cur.s, e = s + boxH / PPM;
+    return { s, e, r: st => `<div class="duebox merged u-${u} ${soon ? 'soon' : ''}" style="--c:${course(ts[0].courseId).color};top:${top}px;height:${boxH}px;${st}">
+      <div class="dw">${word} <small>×${n}</small></div>
+      ${ts.map(t => `<div class="mrow due" data-task="${t.id}" style="--c:${course(t.courseId).color}"><b>${esc(t.title)}</b><span>${work ? 'by' : 'at'} ${fmt(toMin(t.dueTime))}</span></div>`).join('')}</div>` };
+  }
+  const os = cur.m.map(i => i.o), type = os[0].t.type;
+  const colorOf = o => o.t.courseId ? course(o.t.courseId).color : TYPES[o.t.type].color;
+  const label = { research: 'research blocks', event: 'misc events', special: 'special dates' }[type] || 'items';
+  return { s: cur.s, e: cur.e, r: st => `<div class="blk occ ${type} mblk" style="--c:${colorOf(os[0])};top:${y(cur.s) + 1}px;height:${y(cur.e) - y(cur.s) - 3}px;${st}">
+    <div class="b-course">${n} ${label} · ${fmt(cur.s)} – ${fmt(cur.e)}</div>
+    ${os.map(o => `<div class="mrow" data-occ="${o.t.id}|${o.nat}" data-drag="occ" data-dur="${o.end - o.start}" data-start="${o.start}" data-top="${y(o.start) + 1}" style="--c:${colorOf(o)}">
+      <b>${esc(o.t.title)}</b><span>${fmt(o.start)} – ${fmt(o.end)}</span></div>`).join('')}</div>` };
+}
+
 // Overlapping items share the column: each cluster of overlaps is split into lanes
 function layoutLanes(items) {
   items.sort((a, b) => a.s - b.s || b.e - a.e);
@@ -780,11 +827,11 @@ function occBlock(o, key, y, st = '') {
   const t = o.t, h = y(o.end) - y(o.start) - 3;
   const color = t.courseId ? course(t.courseId).color : TYPES[t.type].color;
   const goal = t.type === 'research' ? goalsFor(key, [t.id, t.courseId]) : null;
-  return `<div class="blk occ ${t.type} ${h < 46 ? 'compact' : ''}" data-occ="${t.id}|${o.nat}" data-drag="occ" data-dur="${o.end - o.start}"
+  return `<div class="blk occ ${t.type} ${h < 46 ? 'compact' : ''}" data-occ="${t.id}|${o.nat}" data-drag="occ" data-dur="${o.end - o.start}" data-start="${o.start}"
     style="--c:${color};top:${y(o.start) + 1}px;height:${h}px;${st}">
     <div class="b-course">${TYPES[t.type].label}${t.courseId ? ' · ' + esc(course(t.courseId).name) : ''}</div>
     <div class="b-title">${esc(t.title)}</div>
-    <div class="b-time">${fmt(o.start)} – ${fmt(o.end)}${o.flex ? ' · ✨ auto' : ''}${t.notes && t.type !== 'research' ? ' · ' + esc(t.notes) : ''}</div>${goalHtml(goal, h)}</div>`;
+    <div class="b-time">${fmt(o.start)} – ${fmt(o.end)}${o.flex ? ' · ✨ auto' : ''}${t.notes && t.type !== 'research' ? ' · ' + esc(t.notes) : ''}</div>${goalHtml(goal, h)}<i class="rsz" title="Drag to change how long it runs"></i></div>`;
 }
 
 function renderMonth() {
@@ -834,7 +881,7 @@ function showPop(target) {
     const [tid, nat] = target.dataset.occ.split('|');
     const t = task(tid); if (!t) return;
     const fp = isFlex(t) && !t.ov?.[nat] ? flexOn(nat).placed.find(p => p.t === t) : null;
-    const o = t.ov?.[nat] && !t.ov[nat].skip ? t.ov[nat] : fp ? { date: nat, start: hm(fp.start), end: hm(fp.end) } : { date: nat, start: t.start, end: t.end };
+    const o = t.ov?.[nat] && !t.ov[nat].skip ? t.ov[nat] : fp ? { date: nat, start: hm(fp.start), end: hm(fp.end) } : { date: nat, ...baseTime(t, nat) };
     const rep = t.repeat?.length ? DAY_ORDER.filter(([d]) => t.repeat.includes(d)).map(([d]) => DOW[d]).join(', ') : '';
     const span = multiDay(t) ? `Every day, ${prettyDate(t.due)} – ${prettyDate(t.thru)}${t.ov?.[nat] ? ' · this one was moved' : ''}` : '';
     color = t.courseId ? course(t.courseId).color : TYPES[t.type].color;
@@ -845,7 +892,13 @@ function showPop(target) {
       ${fp ? `<p class="muted">✨ Auto-placed in an open gap. It shifts if something else takes this time.</p>` : ''}
       ${t.notes ? `<p style="margin-top:8px">📝 ${esc(t.notes)}</p>` : ''}
       ${popGoals(o.date, t.type === 'research' ? [t.id, t.courseId] : [])}
+      <div class="occedit hidden" id="occEdit">
+        <div class="workrow"><input type="time" id="oeStart" value="${o.start}"><span class="unit">to</span><input type="time" id="oeEnd" value="${o.end}"></div>
+        <div class="pa" style="margin-top:8px"><button class="primary sm" data-act="occTimeSave" data-occ="${t.id}|${nat}" data-scope="day">${rep || span || isFlex(t) ? 'Just this day' : 'Save'}</button>
+          ${rep || span || isFlex(t) ? `<button class="ghost sm" data-act="occTimeSave" data-occ="${t.id}|${nat}" data-scope="future">${futureLabel(t, nat)}</button>` : ''}</div>
+      </div>
       <div class="pa"><button class="ghost" data-act="openTask" data-task="${t.id}">Edit</button>
+        <button class="ghost" data-act="occTimeEdit">🕑 Change time</button>
         ${rep || span ? `<button class="ghost" data-act="skipOcc" data-occ="${t.id}|${nat}">Skip this one</button>` : ''}
         ${t.ov?.[nat] ? `<button class="ghost" data-act="resetOcc" data-occ="${t.id}|${nat}">${isFlex(t) ? 'Auto-place again' : 'Put back'}</button>` : ''}</div>
       <p class="hint" style="margin-top:8px">Tip: drag the box to move it.</p>`;
@@ -1201,6 +1254,30 @@ const actions = {
     state.pins = state.pins.filter(p => p.id !== s.pinId);
     save(); hidePop(); render(); toast('Unpinned. The planner will pick the time again.');
   },
+  occTimeEdit: () => { $('#occEdit')?.classList.toggle('hidden'); $('#oeStart')?.focus(); },
+  occTimeSave: el => {
+    const [tid, nat] = el.dataset.occ.split('|'), t = task(tid); if (!t) return;
+    const st = toMin($('#oeStart').value), en = toMin($('#oeEnd').value);
+    if (!(en > st)) return toast('The end time needs to be after the start time');
+    const ov = t.ov?.[nat];
+    const when = { date: ov && !ov.skip ? ov.date : nat, start: hm(st), end: hm(en) };
+    hidePop();
+    if (el.dataset.scope === 'future') return tryFuture(t, nat, when, true);
+    setOccTime(t, nat, when);
+    save(); render();
+    if (isRepeating(t)) offerFuture(t, nat, when); else toast(`${t.title} now ${fmt(st)} – ${fmt(en)}`);
+  },
+  futureNo: () => { $('#futureBar')?.classList.remove('show'); ui.pendingFuture = null; },
+  futureYes: () => {
+    $('#futureBar')?.classList.remove('show');
+    const p = ui.pendingFuture, t = p && task(p.tid); if (!t) return;
+    tryFuture(t, p.nat, p.when, false);
+  },
+  forceFuture: () => {
+    const p = ui.pendingFuture, t = p && task(p.tid); if (!t) return closeModal();
+    applyFuture(t, p.nat, p.when); ui.pendingFuture = null;
+    save(); closeModal(); toast(`Applied to future days. Check the ⚠ warnings in your deadlines.`);
+  },
   skipOcc: el => {
     const [tid, nat] = el.dataset.occ.split('|'), t = task(tid);
     (t.ov ||= {})[nat] = { skip: true };
@@ -1317,14 +1394,41 @@ document.addEventListener('pointerdown', e => {
   if (e.button !== 0 || ui.mode !== 'week') return;
   const el = e.target.closest('.col [data-drag]'); if (!el) return;
   const body = $('.wk-body');
+  const row = el.classList.contains('mrow');   // one item inside a merged box
   drag = { el, kind: el.dataset.drag, dur: Number(el.dataset.dur), x0: e.clientX, y0: e.clientY,
-    top0: parseFloat(el.style.top), scroll0: body.scrollTop, col: el.parentElement, started: false };
+    top0: row ? Number(el.dataset.top) : parseFloat(el.style.top), scroll0: body.scrollTop,
+    col: el.closest('.col'), started: false, row,
+    resize: !!e.target.closest('.rsz'), start: Number(el.dataset.start), h0: el.offsetHeight };
+  if (drag.resize) e.preventDefault();
 });
 document.addEventListener('pointermove', e => {
   if (!drag) return;
   const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0;
+  if (drag.resize) {
+    if (!drag.started) { if (Math.abs(dy) < 4) return; drag.started = true; drag.el.classList.add('resizing'); document.body.classList.add('is-resizing'); hidePop(); }
+    const { H1 } = ui.geom;
+    const raw = drag.start + (drag.h0 + dy) / PPM;
+    const end = clamp(Math.round(raw / 15) * 15, drag.start + 15, H1 * 60);
+    drag.min = drag.start; drag.dur = end - drag.start;
+    drag.el.style.height = drag.dur * PPM - 3 + 'px';
+    const tEl = $('.b-time', drag.el);
+    if (tEl) tEl.textContent = `${fmt(drag.start)} – ${fmt(end)} · ${dur(drag.dur)}`;
+    return;
+  }
   if (!drag.started) {
     if (Math.hypot(dx, dy) < 6) return;
+    if (drag.row) {
+      // lift the item out of its merged box as its own block
+      const src = drag.el, [tid] = src.dataset.occ.split('|'), t = task(tid);
+      const px = document.createElement('div');
+      px.className = `blk occ ${t.type}`;
+      px.dataset.occ = src.dataset.occ;
+      px.style.cssText = `--c:${src.style.getPropertyValue('--c')};top:${drag.top0}px;height:${drag.dur * PPM - 3}px`;
+      px.innerHTML = `<div class="b-title">${esc(t.title)}</div><div class="b-time"></div>`;
+      src.classList.add('lifted');
+      drag.col.appendChild(px);
+      drag.el = px;
+    }
     drag.started = true;
     drag.el.classList.add('dragging');
     drag.el.style.left = '4px'; drag.el.style.right = '4px'; drag.el.style.width = 'auto';
@@ -1347,7 +1451,7 @@ document.addEventListener('pointermove', e => {
 document.addEventListener('pointerup', () => {
   if (!drag) return;
   const d = drag; drag = null;
-  document.body.classList.remove('is-dragging');
+  document.body.classList.remove('is-dragging', 'is-resizing');
   if (!d.started || d.min == null) return;
   suppressClick = true; setTimeout(() => { suppressClick = false; }, 60);
   commitDrag(d);
@@ -1367,16 +1471,103 @@ function commitDrag(d) {
     toast('Moved');
   } else if (d.kind === 'occ') {
     const [tid, nat] = d.el.dataset.occ.split('|'), t = task(tid); if (!t) return render();
-    if (t.repeat?.length || isFlex(t) || multiDay(t)) {
-      if (!isFlex(t) && key === nat && start === toMin(t.start)) delete t.ov?.[nat];
-      else (t.ov ||= {})[nat] = when;
-      toast(`Moved just this ${t.title}. The rest of the week stays the same.`);
-    } else {
-      Object.assign(t, { due: key, dueTime: when.start, start: when.start, end: when.end });
-      toast(`Moved ${t.title}`);
-    }
+    setOccTime(t, nat, when);
+    save(); render();
+    if (isRepeating(t)) offerFuture(t, nat, when, d.resize);
+    else toast(d.resize ? `${t.title} is now ${dur(d.dur)}` : `Moved ${t.title}`);
+    return;
   }
   save(); render();
+}
+
+/* ---------- changing one day's time, and carrying it to future days ---------- */
+const isRepeating = t => !!(t.repeat?.length || isFlex(t) || multiDay(t));
+function setOccTime(t, nat, when) {
+  if (isRepeating(t)) {
+    const b = baseTime(t, nat);
+    if (!isFlex(t) && when.date === nat && when.start === b.start && when.end === b.end) delete t.ov?.[nat];
+    else (t.ov ||= {})[nat] = when;
+  } else Object.assign(t, { due: when.date, dueTime: when.start, start: when.start, end: when.end });
+}
+function futureLabel(t, nat) {
+  if (isFlex(t)) return 'Use this length every day';
+  if (multiDay(t)) return 'This & the rest of the days';
+  const days = t.repeat.map(d => DOW[d]);
+  return days.length === 1 ? `Every ${days[0]} from here on` : 'All future ones too';
+}
+// the change that "from this day on" makes to a task (works on a copy for the safety check)
+function applyFuture(t, nat, when) {
+  const st = toMin(when.start), en = toMin(when.end);
+  if (isFlex(t)) { t.mins = en - st; return; }
+  if (nat <= t.due) { t.start = when.start; t.end = when.end; t.timeFrom = (t.timeFrom || []).filter(c => c.from > nat); }
+  else t.timeFrom = [...(t.timeFrom || []).filter(c => c.from < nat), { from: nat, start: when.start, end: when.end }];
+  // future one-off changes that only moved the time on the same day now follow the new time
+  for (const [k, o] of Object.entries(t.ov || {})) if (k >= nat && !o.skip && o.date === k && k !== nat) delete t.ov[k];
+  if (when.date === nat) delete t.ov?.[nat];
+}
+/* Would this change wreck the plan? Compares the next 8 weeks before vs after:
+   deadlines that would no longer fit, clashes with classes, research days that can't be placed. */
+function impactOf(tid, mutate) {
+  const measure = () => {
+    flexCache.clear();
+    const p = schedule(), clash = [];
+    let unfit = 0;
+    for (let i = 0; i < 56; i++) {
+      const key = ymd(addDays(new Date(), i));
+      unfit += flexOn(key).unfit.length;
+      for (const o of occurrencesOn(key)) if (o.t.id === tid)
+        for (const m of meetingsOn(key)) if (o.start < m.end && m.start < o.end) clash.push(`${prettyDate(key)}: ${m.c.name || 'Class'} ${m.m.kind}`);
+    }
+    return { risk: p.risk, unfit, clash };
+  };
+  const orig = state;
+  let before, after;
+  try {
+    before = measure();
+    state = JSON.parse(JSON.stringify(orig));
+    mutate(state.tasks.find(x => x.id === tid));
+    after = measure();
+  } finally { state = orig; flexCache.clear(); }
+  const worse = Object.entries(after.risk).filter(([id, m]) => m > (before.risk[id] || 0)).map(([id, m]) => ({ t: task(id), short: m, was: before.risk[id] || 0 })).filter(x => x.t);
+  const clash = after.clash.filter(c => !before.clash.includes(c));
+  const unfit = Math.max(0, after.unfit - before.unfit);
+  return { ok: !worse.length && !clash.length && !unfit, worse, clash, unfit };
+}
+function tryFuture(t, nat, when, alsoThisDay) {
+  const imp = impactOf(t.id, tt => { if (alsoThisDay) setOccTime(tt, nat, when); applyFuture(tt, nat, when); });
+  if (imp.ok) {
+    if (alsoThisDay) setOccTime(t, nat, when);
+    applyFuture(t, nat, when);
+    save(); render();
+    return toast(isFlex(t) ? `${t.title} is now ${dur(t.mins)} each day` : `✓ ${t.title} is ${fmt(toMin(when.start))} – ${fmt(toMin(when.end))} from ${prettyDate(nat)} on`);
+  }
+  // it would break things: keep it to this one day and explain why
+  if (alsoThisDay) { setOccTime(t, nat, when); save(); render(); }
+  ui.pendingFuture = { tid: t.id, nat, when };
+  const li = [
+    ...imp.worse.map(w => `<li>⏳ <b>${esc(w.t.title)}</b> (due ${prettyDate(w.t.due)}) would be <b>${dur(w.short)} short</b> of the time it needs${w.was ? `, up from ${dur(w.was)}` : ''}.</li>`),
+    ...(imp.clash.length ? [`<li>🎓 It would overlap class on ${imp.clash.length} day${imp.clash.length > 1 ? 's' : ''}: ${imp.clash.slice(0, 3).map(esc).join('; ')}${imp.clash.length > 3 ? '…' : ''}</li>`] : []),
+    ...(imp.unfit ? [`<li>⚗ Research couldn't be placed on ${imp.unfit} more day${imp.unfit > 1 ? 's' : ''}.</li>`] : []),
+  ];
+  openModal(`<h2>⚠ That would break your schedule</h2>
+    <p class="lead">Changing <b>${esc(t.title)}</b> to ${fmt(toMin(when.start))} – ${fmt(toMin(when.end))} on future days would cause problems over the next 8 weeks:</p>
+    <ul class="impact">${li.join('')}</ul>
+    <p class="hint">${alsoThisDay ? `I kept the change for ${prettyDate(nat)} only.` : `The change on ${prettyDate(nat)} stays.`} Other days keep their usual time.</p>
+    <div class="actions"><button class="ghost danger" data-act="forceFuture">Apply to future days anyway</button><span class="grow"></span>
+      <button class="primary" data-act="close">Keep it to just this day</button></div>`);
+}
+let futureTimer;
+function offerFuture(t, nat, when, resized) {
+  let bar = $('#futureBar');
+  if (!bar) { bar = document.createElement('div'); bar.id = 'futureBar'; document.body.appendChild(bar); }
+  const what = isFlex(t) && !resized ? null : `${fmt(toMin(when.start))} – ${fmt(toMin(when.end))}`;
+  if (!what) { toast(`Moved just this ${t.title}. Other days are still placed automatically.`); return; }
+  bar.innerHTML = `<span>${resized ? 'Changed' : 'Moved'} <b>${esc(t.title)}</b> on ${prettyDate(nat)} to ${what}.</span>
+    <button class="ghost sm" data-act="futureNo">Just this day</button>
+    <button class="primary sm" data-act="futureYes">${futureLabel(t, nat)}</button>`;
+  bar.className = 'show';
+  ui.pendingFuture = { tid: t.id, nat, when };
+  clearTimeout(futureTimer); futureTimer = setTimeout(() => bar.classList.remove('show'), 12000);
 }
 
 document.addEventListener('click', e => {
@@ -1433,6 +1624,7 @@ document.addEventListener('submit', e => {
     rec = { title: data.title.trim(), courseId: data.courseId, type, due: data.due, dueTime: data.dueTime || '23:59', hours, notes: data.notes.trim() };
   }
   if (!rec.title) return;
+  { const old = f.dataset.id && task(f.dataset.id); if (old && (old.start !== rec.start || old.end !== rec.end)) rec.timeFrom = []; }
   rec.remind = $$('#remChips button.on').map(b => Number(b.dataset.rm)).sort((a, b) => b - a);
   const id = f.dataset.id;
   if (id) Object.assign(task(id), rec); else state.tasks.push({ id: uid(), done: false, ...rec });
@@ -1738,16 +1930,27 @@ function exportItems(opts) {
     } else if (t.repeat?.length || multiDay(t)) {
       const last = multiDay(t) ? t.thru : t.until;
       if (last && last < today) continue;
-      const first = multiDay(t) ? t.due : firstOn(t.due, t.repeat), ov = t.ov || {};
-      lines.push(...vevent({
-        uid, date: first, start: s, end: e, title, desc: t.notes, remind: remindOf(t),
-        rrule: multiDay(t) ? `FREQ=DAILY;UNTIL=${t.thru.replace(/-/g, '')}T235959`
-          : `FREQ=WEEKLY;BYDAY=${t.repeat.map(d => BYDAY[d]).join(',')}${t.until ? `;UNTIL=${t.until.replace(/-/g, '')}T235959` : ''}`,
-        exdates: Object.entries(ov).filter(([, o]) => o.skip).map(([nat]) => icsDT(nat, s)),
-      }));
-      for (const [nat, o] of Object.entries(ov)) if (!o.skip) {
-        lines.push(...vevent({ uid, recurId: icsDT(nat, s), date: o.date, start: toMin(o.start), end: toMin(o.end), title, desc: t.notes, remind: remindOf(t) }));
-      }
+      const ov = t.ov || {};
+      // "from this day on" time changes split the series into back-to-back pieces
+      const segs = [{ from: t.due, start: t.start, end: t.end }, ...(t.timeFrom || []).filter(c => c.from > t.due)];
+      segs.forEach((sg, i) => {
+        const nextFrom = segs[i + 1]?.from, segLast = nextFrom ? ymd(addDays(parse(nextFrom), -1)) : last;
+        if (segLast && segLast < today) return;
+        const first = multiDay(t) ? sg.from : firstOn(sg.from, t.repeat);
+        if (segLast && first > segLast) return;
+        const ss = toMin(sg.start), se = toMin(sg.end), u2 = i ? `${t.id}-${sg.from}@studyscape` : uid;
+        const inSeg = nat => nat >= sg.from && (!nextFrom || nat < nextFrom);
+        const vs = vevent({
+          uid: u2, date: first, start: ss, end: se, title, desc: t.notes, remind: remindOf(t),
+          rrule: multiDay(t) ? `FREQ=DAILY;UNTIL=${segLast.replace(/-/g, '')}T235959`
+            : `FREQ=WEEKLY;BYDAY=${t.repeat.map(d => BYDAY[d]).join(',')}${segLast ? `;UNTIL=${segLast.replace(/-/g, '')}T235959` : ''}`,
+          exdates: Object.entries(ov).filter(([nat, o]) => o.skip && inSeg(nat)).map(([nat]) => icsDT(nat, ss)),
+        });
+        lines.push(...vs);
+        for (const [nat, o] of Object.entries(ov)) if (!o.skip && inSeg(nat)) {
+          lines.push(...vevent({ uid: u2, recurId: icsDT(nat, ss), date: o.date, start: toMin(o.start), end: toMin(o.end), title, desc: t.notes, remind: remindOf(t) }));
+        }
+      });
     } else {
       if (t.due < today) continue;
       lines.push(...vevent({ uid, date: t.due, start: s, end: e, title, desc: t.notes, remind: remindOf(t) }));
