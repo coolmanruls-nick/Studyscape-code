@@ -532,6 +532,8 @@ function weekBalance(ws) {
 function render() {
   flexCache.clear();
   plan = schedule();
+  if (lockStartedBlocks()) { save(); plan = schedule(); }
+  snapBlocks();
   $$('#viewSeg button').forEach(b => b.classList.toggle('on', b.dataset.view === ui.mode));
   renderBanner();
   renderMode();
@@ -541,6 +543,7 @@ function render() {
   renderDeadlines();
   renderStats();
   if (ui.mode === 'week') renderWeek(); else renderMonth();
+  renderCheckin();
 }
 
 function renderBanner() {
@@ -617,6 +620,7 @@ function renderNext() {
     <div class="sub sm">${s.date === todayStr() ? 'Today' : prettyDate(s.date)} · ${fmt(s.start)} – ${fmt(s.end)}</div>
     <div class="bar" title="${pct}% of ${tk.title} done"><i style="width:${pct}%"></i></div>
     <div class="row"><button class="primary" data-act="doneS" data-id="${s.id}">✓ Mark done</button>
+      <button class="ghost" data-act="finishS" data-id="${s.id}" title="The whole thing is finished: clears its other blocks">🎉 Finished it</button>
       <button class="ghost" data-act="skipS" data-id="${s.id}">Can't make it</button></div>`;
 }
 
@@ -635,6 +639,7 @@ function renderToday() {
   const items = [
     ...state.log.filter(l => l.date === key).map(l => ({ done: true, id: l.id, taskId: l.taskId, start: toMin(l.start), end: toMin(l.end), label: 'Completed' })),
     ...plan.sessions.filter(s => s.date === key).map(s => ({ done: false, ...s })),
+    ...pendingCheckins().filter(p => p.date === key).map(p => ({ ci: true, id: p.id, taskId: p.taskId, start: toMin(p.start), end: toMin(p.end), label: 'Ended · did you finish?' })),
   ];
   const specials = specialsOn(key).filter(o => o.allDay).map(o => `<div class="ti special" style="--c:${specialColor(o.t)}" data-task="${o.t.id}">
     <div class="sw"></div><div class="tt"><b>${esc(o.t.title)}</b><span>Special date · all day${o.t.notes ? ' · ' + esc(o.t.notes) : ''}</span></div>
@@ -677,9 +682,9 @@ function renderToday() {
 
 function todayItem(i) {
   const tk = task(i.taskId) || { title: '(deleted)', courseId: '' }, c = course(tk.courseId);
-  return `<div class="ti ${i.done ? 'done' : ''}" style="--c:${c.color}" ${i.done ? `data-log="${i.id}"` : `data-sid="${i.id}"`}>
+  return `<div class="ti ${i.done ? 'done' : ''} ${i.ci ? 'ci' : ''}" style="--c:${c.color}" ${i.ci ? `data-ci="${i.id}"` : i.done ? `data-log="${i.id}"` : `data-sid="${i.id}"`}>
     <div class="sw"></div><div class="tt"><b>${esc(tk.title)}</b><span>${fmt(i.start)} – ${fmt(i.end)} · ${esc(i.label)}</span></div>
-    <div class="ck">${i.done ? '✓' : ''}</div></div>`;
+    <div class="ck">${i.done ? '✓' : i.ci ? '?' : ''}</div></div>`;
 }
 
 function ring(p, color, label) {
@@ -875,6 +880,10 @@ function renderWeek() {
       const t = task(l.taskId); if (!t) continue;
       const s = toMin(l.start), e = toMin(l.end);
       items.push({ s, e, r: st => block({ cls: 'done', attr: `data-log="${l.id}" data-drag="log" data-dur="${e - s}"`, t, start: s, end: e, label: 'Done', goal: goalsFor(key, [t.courseId]) }, y, st) });
+    }
+    for (const p of pendingCheckins().filter(p => p.date === key)) {
+      const t = task(p.taskId), s0 = toMin(p.start), e0 = toMin(p.end);
+      items.push({ s: s0, e: e0, r: st => block({ cls: 'checkin', attr: `data-ci="${p.id}"`, t, start: s0, end: e0, label: 'Ended · did you finish?', goal: null }, y, st) });
     }
     for (const s of plan.sessions.filter(s => s.date === key)) {
       const t = task(s.taskId);
@@ -1105,6 +1114,10 @@ function showPop(target) {
         ${t.claim && !isRepeating(t) ? `<button class="ghost" data-act="unclaim" data-task="${t.id}">Let study use the rest</button>` : ''}
         ${t.ov?.[nat] ? `<button class="ghost" data-act="resetOcc" data-occ="${t.id}|${nat}">${isFlex(t) ? 'Auto-place again' : 'Put back'}</button>` : ''}</div>
       <p class="hint" style="margin-top:8px">Tip: drag the box to move it.</p>`;
+  } else if (target.dataset.ci) {
+    const p = pinById(target.dataset.ci); if (!p) return;
+    color = course(task(p.taskId).courseId).color;
+    html = `<div class="ci-body">${checkinHtml(p)}</div>`;
   } else if (target.dataset.sid) {
     const s = plan.sessions.find(x => x.id === target.dataset.sid); if (!s) return;
     const t = task(s.taskId), c = course(t.courseId), left = Math.max(0, taskTotal(t) - loggedMin(t.id));
@@ -1118,6 +1131,7 @@ function showPop(target) {
       <div class="occedit"><div class="workrow"><input type="time" id="seStart" value="${hm(s.start)}"><span class="unit">to</span><input type="time" id="seEnd" value="${hm(s.end)}">
         <button class="ghost sm" data-act="sesTimeSave" data-id="${s.id}">Set time</button></div></div>
       <div class="pa"><button class="primary" data-act="doneS" data-id="${s.id}">✓ Done</button>
+        <button class="ghost" data-act="finishS" data-id="${s.id}" title="Marks the whole ${TYPES[t.type].label.toLowerCase()} complete and clears its other blocks">🎉 Finished it</button>
         <button class="ghost" data-act="skipS" data-id="${s.id}">Can't make it</button>
         ${s.pinned ? `<button class="ghost" data-act="unpin" data-id="${s.id}">Unpin</button>` : ''}
         <button class="ghost" data-act="openTask" data-task="${t.id}">Details</button></div>
@@ -1743,6 +1757,39 @@ const actions = {
     delete t.ov[nat];
     save(); hidePop(); render(); toast('Moved back to its usual time');
   },
+  ciDone: el => {
+    const p = pinById(el.dataset.pin); if (!p) return render();
+    const t = task(p.taskId); logPin(p); finishTask(t, el);
+  },
+  ciMore: el => { ui.ciMore = ui.ciMore === el.dataset.pin ? null : el.dataset.pin; refreshCheckin(el); },
+  ciLog: el => {
+    const p = pinById(el.dataset.pin); if (!p) return render();
+    const t = task(p.taskId), add = +el.dataset.add || 0;
+    logPin(p);
+    if (add) t.hours = Math.round((t.hours + add / 60) * 100) / 100;
+    ui.ciMore = null; save(); hidePop(); render();
+    toast(`✓ Logged ${dur(toMin(p.end) - toMin(p.start))}${add ? ` and added ${dur(add)}` : ''}. ${dur(Math.max(0, taskTotal(t) - loggedMin(t.id)))} to go.${nextBlockText(t.id)}`);
+  },
+  ciMiss: el => {
+    const p = pinById(el.dataset.pin); if (!p) return render();
+    state.pins = state.pins.filter(x => x.id !== p.id);
+    ui.ciMore = null; save(); hidePop(); render();
+    toast(`No problem. That time moved into your other free time.${nextBlockText(p.taskId)}`);
+  },
+  ciLater: () => {
+    (ui.ciLater ||= new Set()); for (const p of pendingCheckins()) ui.ciLater.add(p.id);
+    hidePop(); renderCheckin(); toast('Okay. Tap the ended block on the calendar whenever you\'re ready.');
+  },
+  finishS: el => {
+    const s = findSession(el.dataset.id); if (!s) return;
+    const t = task(s.taskId), now = nowAbs();
+    // count the part of this block you actually did
+    if (s.abs < now) {
+      const end = Math.min(s.end, s.start + (now - s.abs));
+      if (end - s.start >= 5) state.log.push({ id: uid(), taskId: t.id, date: s.date, start: hm(s.start), end: hm(end) });
+    }
+    finishTask(t, el);
+  },
   doneS: el => {
     const s = findSession(el.dataset.id); if (!s) return;
     state.log.push({ id: uid(), taskId: s.taskId, date: s.date, start: hm(s.start), end: hm(s.end) });
@@ -1960,6 +2007,104 @@ function placeSession(s, when) {
   toast(merged ? `📌 Joined into one ${dur(hi - lo)} block, ${fmt(lo)} – ${fmt(hi)}` : `📌 Moved to ${prettyDate(when.date)} ${fmt(st)}. Your other sessions plan around it.`);
 }
 
+/* ---------- end-of-block check-in ----------
+   A study block locks in place once it starts (so it stops sliding later), and when it ends you're asked
+   how it went: finished the whole thing (its other blocks disappear), worked on it but not done (log it,
+   optionally add time and new blocks appear), or didn't get to it (the time is re-planned). */
+const SNAP_KEY = 'studyscape.snap';
+function lockStartedBlocks() {
+  let snap = null; try { snap = JSON.parse(localStorage.getItem(SNAP_KEY)); } catch { }
+  const now = nowAbs(); let changed = false;
+  state.pins ||= [];
+  // ended blocks nobody answered within 2 days are dropped (their time was already re-planned)
+  const n0 = state.pins.length;
+  state.pins = state.pins.filter(p => dayNum(p.date) * 1440 + toMin(p.end) > now - 2880);
+  if (state.pins.length !== n0) changed = true;
+  for (const b of snap?.list || []) {
+    const a = dayNum(b.date) * 1440 + b.start, e = dayNum(b.date) * 1440 + b.end;
+    if (!(snap.at <= a && a <= now && e > now - 2880)) continue;
+    const t = task(b.taskId);
+    if (!t || t.done || !isDeadline(t) || state.blocked.includes(b.date)) continue;
+    const hit = r => r.date === b.date && toMin(r.start) < b.end && b.start < toMin(r.end);
+    if ([...state.log, ...state.skips, ...state.pins, ...(state.life || [])].some(hit)) continue;
+    state.pins.push({ id: uid(), taskId: b.taskId, date: b.date, start: hm(b.start), end: hm(b.end), auto: true });
+    changed = true;
+  }
+  return changed;
+}
+// remember what was planned, so a block that starts while the laptop sleeps is still caught
+function snapBlocks() {
+  const now = nowAbs();
+  const list = plan.sessions.filter(x => !x.pinned && x.abs < now + 2880).map(x => ({ taskId: x.taskId, date: x.date, start: x.start, end: x.end }));
+  localStorage.setItem(SNAP_KEY, JSON.stringify({ at: now, list }));
+}
+function refreshCheckin(el) {
+  if (el.closest('#pop')) { const p = pinById(el.dataset.pin); $('#pop .ci-body').innerHTML = checkinHtml(p); }
+  else renderCheckin();
+}
+function pendingCheckins() {
+  const now = nowAbs();
+  return (state.pins || []).filter(p => {
+    const t = task(p.taskId);
+    return t && !t.done && isDeadline(t) && dayNum(p.date) * 1440 + toMin(p.end) <= now;
+  }).sort((a, b) => (dayNum(a.date) * 1440 + toMin(a.end)) - (dayNum(b.date) * 1440 + toMin(b.end)));
+}
+function checkinHtml(p, n = 1) {
+  const t = task(p.taskId), c = course(t.courseId), st = toMin(p.start), en = toMin(p.end);
+  const left = Math.max(0, taskTotal(t) - loggedMin(t.id) - (en - st));
+  const day = p.date === todayStr() ? 'Today' : p.date === ymd(addDays(new Date(), -1)) ? 'Yesterday' : prettyDate(p.date);
+  const more = ui.ciMore === p.id;
+  return `<div class="ci-h"><span>⏱ Block ended · ${day} ${fmt(st)} – ${fmt(en)}</span>${n > 1 ? `<span class="ci-n">1 of ${n}</span>` : ''}</div>
+    <b class="ci-t">${esc(t.title)}</b>
+    <span class="ci-s">${esc(c.name)} · ${TYPES[t.type].label} · due ${prettyDate(t.due)}</span>
+    <div class="ci-q">Did you finish it?</div>
+    <div class="ci-a">
+      <button class="primary" data-act="ciDone" data-pin="${p.id}">🎉 Finished it!</button>
+      <button class="ghost ${more ? 'on' : ''}" data-act="ciMore" data-pin="${p.id}">Worked on it, not done</button>
+      <button class="ghost" data-act="ciMiss" data-pin="${p.id}">Didn't get to it</button>
+    </div>
+    ${more ? `<div class="ci-more">
+      <span>${left ? `The plan has ${dur(left)} more for this. Does that sound right?` : `That was the last planned block. How much more does it need?`}</span>
+      <div class="ci-chips">
+        ${left ? `<button class="primary sm" data-act="ciLog" data-pin="${p.id}" data-add="0">Sounds right</button>` : ''}
+        ${[30, 60, 120, ...(left ? [] : [180])].map(m => `<button class="ghost sm" data-act="ciLog" data-pin="${p.id}" data-add="${m}">+${dur(m)}</button>`).join('')}
+      </div></div>` : ''}
+    <div class="ci-f"><button class="link" data-act="ciLater">Ask me later</button></div>`;
+}
+function renderCheckin() {
+  let el = $('#checkin');
+  if (!el) { el = document.createElement('div'); el.id = 'checkin'; document.body.appendChild(el); }
+  const list = pendingCheckins().filter(p => !ui.ciLater?.has(p.id));
+  if (!list.length) { el.className = ''; el.innerHTML = ''; return; }
+  const p = list[0], t = task(p.taskId);
+  const key = p.id + '|' + (ui.ciMore === p.id);
+  if (el.dataset.key === key && el.classList.contains('show')) return;   // don't redraw (keeps the animation calm)
+  el.dataset.key = key;
+  el.className = 'show';
+  el.style.setProperty('--c', course(t.courseId).color);
+  el.innerHTML = checkinHtml(p, list.length);
+}
+const pinById = id => (state.pins || []).find(p => p.id === id);
+function logPin(p) {
+  state.log.push({ id: uid(), taskId: p.taskId, date: p.date, start: p.start, end: p.end });
+  state.pins = state.pins.filter(x => x.id !== p.id);
+}
+function nextBlockText(tid) {
+  const n = plan.sessions.filter(x => x.taskId === tid).sort((a, b) => a.abs - b.abs)[0];
+  return n ? ` Next block: ${n.date === todayStr() ? 'today' : prettyDate(n.date)} at ${fmt(n.start)}.` : '';
+}
+// the whole assignment is done: log this work and clear every other block for it
+function finishTask(t, el) {
+  const cleared = plan.sessions.filter(x => x.taskId === t.id && !(x.abs <= nowAbs())).length;
+  t.done = true;
+  state.pins = (state.pins || []).filter(x => x.taskId !== t.id);
+  save(); hidePop(); ui.ciMore = null;
+  const r = el?.getBoundingClientRect();
+  burst(r ? r.left + r.width / 2 : innerWidth / 2, r ? r.top + r.height / 2 : innerHeight / 2, course(t.courseId).color, 90);
+  render();
+  toast(`🎉 ${t.title} complete!${cleared ? ` Cleared ${cleared} upcoming block${cleared > 1 ? 's' : ''}.` : ''}`);
+}
+
 /* ---------- changing one day's time, and carrying it to future days ---------- */
 const isRepeating = t => !!(t.repeat?.length || isFlex(t) || multiDay(t));
 function setOccTime(t, nat, when) {
@@ -2066,7 +2211,7 @@ document.addEventListener('click', e => {
   }
   const v = e.target.closest('[data-view]');
   if (v) { ui.mode = v.dataset.view; ui.scrolled = false; render(); return; }
-  const blk = e.target.closest('[data-sid],[data-log],[data-cls],[data-occ],[data-life]');
+  const blk = e.target.closest('[data-sid],[data-log],[data-cls],[data-occ],[data-life],[data-ci]');
   if (blk && !inPop) { showPop(blk); return; }
   const tk = e.target.closest('[data-task]');
   if (tk && !inPop) { taskModal(tk.dataset.task); return; }
@@ -2286,6 +2431,17 @@ function digestLines(key) {
 
 function checkReminders() {
   const now = nowAbs();
+  // a study block just ended: ask how it went
+  for (const p of pendingCheckins()) {
+    const k = 'ci|' + p.id, endAbs = dayNum(p.date) * 1440 + toMin(p.end);
+    if (remState.fired[k] || now - endAbs > 30) continue;
+    remState.fired[k] = now; saveRem();
+    const t = task(p.taskId);
+    if ('Notification' in window && Notification.permission === 'granted') {
+      try { const n = new Notification(`⏱ ${t.title}: block ended`, { body: 'Did you finish it? Tap to check in.', tag: k }); n.onclick = () => { window.focus(); n.close(); }; } catch { }
+    }
+    chime(); renderCheckin();
+  }
   // morning digest (catches up any time before 10 PM if the laptop was asleep at digest time)
   const dt = state.settings.digestTime, dkey = todayStr(), dk = 'g|' + dkey;
   if (dt && now >= dayNum(dkey) * 1440 + dt && now < dayNum(dkey) * 1440 + 1320 && !remState.fired[dk]) {
