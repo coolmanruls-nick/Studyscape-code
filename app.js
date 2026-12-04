@@ -21,6 +21,7 @@ const TYPES = {
   special: { label: 'Special date', icon: '✧', hours: 0, color: '#f472b6' },
 };
 const isWork = type => type === 'assignment' || type === 'project';   // things you hand in (vs. sit)
+const isTest = type => type === 'exam' || type === 'quiz';   // a date you study toward, not something you "finish"
 const isTimed = type => type === 'research' || type === 'event' || type === 'special';   // blocks of time, not deadlines
 // special dates can span several days (e.g. a trip, a conference)
 const multiDay = t => t.type === 'special' && !!t.thru && t.thru > t.due;
@@ -531,6 +532,7 @@ function weekBalance(ws) {
    ========================================================= */
 function render() {
   flexCache.clear();
+  if (settleTests()) save();
   plan = schedule();
   if (lockStartedBlocks()) { save(); plan = schedule(); }
   snapBlocks();
@@ -620,7 +622,8 @@ function renderNext() {
     <div class="sub sm">${s.date === todayStr() ? 'Today' : prettyDate(s.date)} · ${fmt(s.start)} – ${fmt(s.end)}</div>
     <div class="bar" title="${pct}% of ${tk.title} done"><i style="width:${pct}%"></i></div>
     <div class="row"><button class="primary" data-act="doneS" data-id="${s.id}">✓ Mark done</button>
-      <button class="ghost" data-act="finishS" data-id="${s.id}" title="The whole thing is finished: clears its other blocks">🎉 Finished it</button>
+      ${isTest(tk.type) ? '' : `<button class="ghost" data-act="finishS" data-id="${s.id}" title="The whole thing is finished: clears its other blocks">🎉 Finished it</button>`}
+      <button class="ghost" data-act="pushOpen" data-id="${s.id}" title="Something came up? Move it later">⏩ Push</button>
       <button class="ghost" data-act="skipS" data-id="${s.id}">Can't make it</button></div>`;
 }
 
@@ -944,7 +947,7 @@ function renderWeek() {
 
 function chip(t) {
   const c = course(t.courseId);
-  return `<div class="chip ${t.type} u-${urgency(t)} ${t.done ? 'done' : ''}" style="--c:${c.color}" data-task="${t.id}" title="${esc(t.title)} · due ${fmt(toMin(t.dueTime))}${urgencyLabel(t) ? ' · ' + urgencyLabel(t) : ''}">
+  return `<div class="chip ${t.type} u-${urgency(t)} ${t.done ? 'done' : ''}" style="--c:${c.color}" data-task="${t.id}" title="${esc(t.title)} · ${isTest(t.type) ? 'at' : 'due'} ${fmt(toMin(t.dueTime))}${urgencyLabel(t) ? ' · ' + urgencyLabel(t) : ''}">
     ${isWork(t.type) && !t.done ? '<b class="duetag">DUE</b>' : `<span class="ic">${TYPES[t.type].icon}</span>`}${esc(t.title)}</div>`;
 }
 
@@ -1085,7 +1088,7 @@ function showPop(target) {
       <p class="muted">${prettyDate(key)} · ${fmt(toMin(m.start))} – ${fmt(toMin(m.end))}</p>
       ${m.place ? `<p>📍 ${esc(m.place)}</p>` : ''}
       <p class="muted">Every ${m.days.slice().sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map(d => DOW[d]).join(', ')}</p>
-      ${nextDue ? `<p style="margin-top:8px">Next up for this course: <b>${esc(nextDue.title)}</b>, due ${prettyDate(nextDue.due)}</p>` : ''}
+      ${nextDue ? `<p style="margin-top:8px">Next up for this course: <b>${esc(nextDue.title)}</b>, ${isTest(nextDue.type) ? 'on' : 'due'} ${prettyDate(nextDue.due)}</p>` : ''}
       <div class="pa"><button class="ghost" data-act="courses">Edit class times</button>
       ${nextDue ? `<button class="ghost" data-act="openTask" data-task="${nextDue.id}">Open ${TYPES[nextDue.type].label.toLowerCase()}</button>` : ''}</div>`;
   } else if (target.dataset.occ) {
@@ -1109,7 +1112,9 @@ function showPop(target) {
         <div class="pa" style="margin-top:8px"><button class="primary sm" data-act="occTimeSave" data-occ="${t.id}|${nat}" data-scope="day">${rep || span || isFlex(t) ? 'Just this day' : 'Save'}</button>
           ${rep || span || isFlex(t) ? `<button class="ghost sm" data-act="occTimeSave" data-occ="${t.id}|${nat}" data-scope="future">${futureLabel(t, nat)}</button>` : ''}</div>
       </div>
-      <div class="pa"><button class="ghost" data-act="openTask" data-task="${t.id}">Edit</button>
+      ${t.type === 'special' && t.allDay ? '' : pushHtml('occ', `${t.id}|${nat}`, o.date, toMin(o.start), toMin(o.end))}
+      <div class="pa">${t.type === 'special' && t.allDay ? '' : `<button class="primary" data-act="pushToggle">⏩ Push ahead</button>`}
+        <button class="ghost" data-act="openTask" data-task="${t.id}">Edit</button>
         ${rep || span ? `<button class="ghost" data-act="skipOcc" data-occ="${t.id}|${nat}">Skip this one</button>` : ''}
         ${t.claim && !isRepeating(t) ? `<button class="ghost" data-act="unclaim" data-task="${t.id}">Let study use the rest</button>` : ''}
         ${t.ov?.[nat] ? `<button class="ghost" data-act="resetOcc" data-occ="${t.id}|${nat}">${isFlex(t) ? 'Auto-place again' : 'Put back'}</button>` : ''}</div>
@@ -1125,13 +1130,15 @@ function showPop(target) {
     html = `<div class="ph"><i></i>${esc(c.name)} · ${TYPES[t.type].label}${s.pinned ? ' · 📌 pinned' : ''}</div><h4>${esc(t.title)}</h4>
       <p>${esc(s.label)}</p>
       <p class="muted">${prettyDate(s.date)} · ${fmt(s.start)} – ${fmt(s.end)} (${dur(s.end - s.start)})</p>
-      <p class="muted">Due ${prettyDate(t.due)} at ${fmt(toMin(t.dueTime))} · ${dur(left)} of work left</p>
+      <p class="muted">${isTest(t.type) ? `${testWhen(t)} · ${dur(left)} of study left` : `Due ${prettyDate(t.due)} at ${fmt(toMin(t.dueTime))} · ${dur(left)} of work left`}</p>
       ${t.notes ? `<p style="margin-top:8px">📝 ${esc(t.notes)}</p>` : ''}
       ${popGoals(s.date, [t.courseId])}
       <div class="occedit"><div class="workrow"><input type="time" id="seStart" value="${hm(s.start)}"><span class="unit">to</span><input type="time" id="seEnd" value="${hm(s.end)}">
         <button class="ghost sm" data-act="sesTimeSave" data-id="${s.id}">Set time</button></div></div>
+      ${pushHtml('sid', s.id, s.date, s.start, s.end)}
       <div class="pa"><button class="primary" data-act="doneS" data-id="${s.id}">✓ Done</button>
-        <button class="ghost" data-act="finishS" data-id="${s.id}" title="Marks the whole ${TYPES[t.type].label.toLowerCase()} complete and clears its other blocks">🎉 Finished it</button>
+        <button class="ghost" data-act="pushToggle">⏩ Push ahead</button>
+        ${isTest(t.type) ? '' : `<button class="ghost" data-act="finishS" data-id="${s.id}" title="Marks the whole ${TYPES[t.type].label.toLowerCase()} complete and clears its other blocks">🎉 Finished it</button>`}
         <button class="ghost" data-act="skipS" data-id="${s.id}">Can't make it</button>
         ${s.pinned ? `<button class="ghost" data-act="unpin" data-id="${s.id}">Unpin</button>` : ''}
         <button class="ghost" data-act="openTask" data-task="${t.id}">Details</button></div>
@@ -1157,7 +1164,7 @@ function showPop(target) {
   yy = clamp(yy, 10, innerHeight - ph - 10);
   pop.style.left = x + 'px'; pop.style.top = yy + 'px';
 }
-const hidePop = () => $('#pop').classList.add('hidden');
+const hidePop = () => { $('#pop').classList.add('hidden'); ui.pushOpen = null; };
 function popGoals(dateKey, ids) {
   const g = goalsFor(dateKey, ids); if (!g) return '';
   return `<div class="pgoals"><b>🎯 This week's goals</b>${g.lines.map(l => `<div class="${goalDone(g.wk, g.id, l) ? 'done' : ''}">${goalDone(g.wk, g.id, l) ? '✓' : '○'} ${esc(l)}</div>`).join('')}</div>`;
@@ -1177,7 +1184,8 @@ function openModal(html, wide) {
 const closeModal = () => { $('#modal').classList.add('hidden'); render(); };
 
 const TYPE_COPY = {
-  deadline: { lead: "Tell me what's due and roughly how long it'll take. I'll find the time.", ph: 'e.g. Problem Set 5, Chapter 3 Quiz…' },
+  deadline: { lead: "Tell me what's due and roughly how long it'll take. I'll find the time.", ph: 'e.g. Problem Set 5, Essay draft…' },
+  test: { lead: "When is it, and how much studying do you want before it? I'll spread study blocks over the days leading up to it. Each block you do counts toward that total.", ph: 'e.g. Midterm 2, Chapter 3 Quiz…' },
   research: { lead: 'Block out time to work on your research. Pick days to repeat it every week. Study sessions plan around it, and your weekly research goals show up inside these boxes.', ph: 'e.g. Thesis research, Lab hours…' },
   special: { lead: "Mark a special day: a birthday, game day, trip, holiday, career fair. It shows at the top of the day. Give it a time slot too if something is happening at a set time, and study sessions plan around that slot.", ph: "e.g. Mom's birthday, Career fair, Game day…" },
   event: { lead: "Anything else on your plate: a shift, practice, appointment, club meeting. It goes on your calendar, and study sessions plan around it.", ph: 'e.g. Work shift, Dentist, Club meeting…' },
@@ -1205,7 +1213,7 @@ function taskModal(id, preset) {
       </div>
       <div class="row3">
         <label><span id="dateLbl">Due date</span><input type="date" name="due" required value="${t.due}"></label>
-        <label class="dlOnly">Due time<input type="time" name="dueTime" value="${t.dueTime || '23:59'}"></label>
+        <label class="dlOnly"><span id="dueTimeLbl">Due time</span><input type="time" name="dueTime" value="${t.dueTime || '23:59'}"></label>
         <label class="tmOnly fixedTime">Start<input type="time" name="start" value="${t.start || '14:00'}"></label>
         <label class="tmOnly fixedTime">End<input type="time" name="end" value="${t.end || '16:00'}"></label>
       </div>
@@ -1235,7 +1243,7 @@ function taskModal(id, preset) {
       <label>Notes<textarea name="notes" placeholder="Chapters, topics, requirements, where to be…">${esc(t.notes || '')}</textarea></label>
       <div class="actions">
         ${ex ? `<button type="button" class="ghost danger" data-act="delTask" data-task="${ex.id}">Delete</button>
-                ${isDeadline(ex) ? `<button type="button" class="ghost" data-act="toggleDone" data-task="${ex.id}">${ex.done ? 'Reopen' : '✓ Mark complete'}</button>` : ''}` : ''}
+                ${isDeadline(ex) && (!isTest(ex.type) || (ex.done && !ex.autoDone)) ? `<button type="button" class="ghost" data-act="toggleDone" data-task="${ex.id}">${ex.done ? 'Reopen' : '✓ Mark complete'}</button>` : ''}` : ''}
         <span class="grow"></span>
         <button type="button" class="ghost" data-act="close">Cancel</button>
         <button class="primary" id="saveBtn">${ex ? 'Save' : 'Add to plan'}</button>
@@ -1283,10 +1291,11 @@ function taskModal(id, preset) {
     $$('.resOnly', f).forEach(el => el.classList.toggle('hidden', type !== 'research'));
     $$('.flexOnly', f).forEach(el => el.classList.toggle('hidden', !flex));
     $$('#timingSeg button').forEach(b => b.classList.toggle('on', b.dataset.timing === timing));
-    const copy = TYPE_COPY[timed ? type : 'deadline'];
+    const copy = TYPE_COPY[timed ? type : isTest(type) ? 'test' : 'deadline'];
+    $('#dueTimeLbl').textContent = isTest(type) ? 'Starts at' : 'Due time';
     $('#typeLead').textContent = copy.lead;
     f.title.placeholder = copy.ph;
-    $('#dateLbl').textContent = sp ? (f.thru.value ? 'First day' : 'Date') : timed ? 'Date (first day if repeating)' : 'Due date';
+    $('#dateLbl').textContent = sp ? (f.thru.value ? 'First day' : 'Date') : timed ? 'Date (first day if repeating)' : isTest(type) ? `${TYPES[type].label} date` : 'Due date';
     if (!ex) $('#saveBtn').textContent = timed ? 'Add to calendar' : 'Add to plan';
   };
   syncType();
@@ -1757,6 +1766,24 @@ const actions = {
     delete t.ov[nat];
     save(); hidePop(); render(); toast('Moved back to its usual time');
   },
+  pushToggle: el => { const pp = el.closest('#pop').querySelector('.pushpick'); pp.classList.toggle('hidden'); ui.pushOpen = pp.classList.contains('hidden') ? null : pp.dataset.ref; },
+  pushOpen: el => { ui.pushOpen = el.dataset.id; el.dataset.sid = el.dataset.id; showPop(el); },
+  pushGo: el => {
+    const w = pushTarget(el); if (!w) return;
+    const pp = el.closest('.pushpick'), ref = pp.dataset.ref;
+    const when = { date: w.date, start: w.start, end: w.end };
+    hidePop(); ui.pushOpen = null;
+    if (pp.dataset.kind === 'occ') {
+      const [tid, nat] = ref.split('|'), t = task(tid); if (!t) return;
+      setOccTime(t, nat, when); save(); render();
+      toast(`⏩ ${t.title} pushed to ${w.label}`);
+    } else {
+      const s = findSession(ref); if (!s) return render();
+      const t = task(s.taskId);
+      placeSession(s, when);
+      toast(`⏩ ${t.title} pushed to ${w.label}. Everything else plans around it.`);
+    }
+  },
   ciDone: el => {
     const p = pinById(el.dataset.pin); if (!p) return render();
     const t = task(p.taskId); logPin(p); finishTask(t, el);
@@ -1768,7 +1795,15 @@ const actions = {
     logPin(p);
     if (add) t.hours = Math.round((t.hours + add / 60) * 100) / 100;
     ui.ciMore = null; save(); hidePop(); render();
-    toast(`✓ Logged ${dur(toMin(p.end) - toMin(p.start))}${add ? ` and added ${dur(add)}` : ''}. ${dur(Math.max(0, taskTotal(t) - loggedMin(t.id)))} to go.${nextBlockText(t.id)}`);
+    studyToast(t, toMin(p.end) - toMin(p.start), add);
+  },
+  ciPart: el => {
+    const p = pinById(el.dataset.pin); if (!p) return render();
+    const t = task(p.taskId), m = +el.dataset.min;
+    logPin({ ...p, end: hm(toMin(p.start) + m) });
+    state.pins = state.pins.filter(x => x.id !== p.id);
+    ui.ciMore = null; save(); hidePop(); render();
+    studyToast(t, m, 0);
   },
   ciMiss: el => {
     const p = pinById(el.dataset.pin); if (!p) return render();
@@ -2007,6 +2042,51 @@ function placeSession(s, when) {
   toast(merged ? `📌 Joined into one ${dur(hi - lo)} block, ${fmt(lo)} – ${fmt(hi)}` : `📌 Moved to ${prettyDate(when.date)} ${fmt(st)}. Your other sessions plan around it.`);
 }
 
+/* Exams and quizzes are markers you study toward. They're never "finished" by hand: once the test time
+   passes they're over (moved to completed), and if you move one back into the future it's live again. */
+function settleTests() {
+  const now = nowAbs(); let ch = false;
+  for (const t of state.tasks) {
+    if (!isTest(t.type)) continue;
+    if (!t.done && dueAbs(t) <= now) { t.done = true; t.autoDone = true; ch = true; }
+    else if (t.done && t.autoDone && dueAbs(t) > now) { t.done = false; delete t.autoDone; ch = true; }
+  }
+  return ch;
+}
+const testWhen = t => `${TYPES[t.type].label} ${prettyDate(t.due)} at ${fmt(toMin(t.dueTime))}`;
+
+/* ---------- push ahead ----------
+   Something came up: shove an event or study block later. One tap = 1 hour; other amounts, tomorrow,
+   or an exact time are right there. */
+const PUSH_MINS = [15, 30, 60, 120, 180];
+// pushing something that's already started counts from now, not from when it began
+function pushBase(date, st) {
+  return date === todayStr() && st < nowMin() ? Math.ceil(nowMin() / 5) * 5 : st;
+}
+function pushHtml(kind, ref, date, st, en) {
+  const base = pushBase(date, st), open = ui.pushOpen === ref;
+  const fits = m => base + m + (en - st) <= 1440;
+  return `<div class="pushpick ${open ? '' : 'hidden'}" data-kind="${kind}" data-ref="${ref}" data-date="${date}" data-st="${st}" data-en="${en}">
+    <div class="pp-h">⏩ Push it later by</div>
+    <div class="pp-chips">${PUSH_MINS.map(m => `<button class="${m === 60 ? 'primary' : 'ghost'} sm" data-act="pushGo" data-by="${m}" ${fits(m) ? '' : 'disabled'}>
+      ${dur(m)}<small>${fits(m) ? fmt(base + m) : 'past midnight'}</small></button>`).join('')}
+      <button class="ghost sm" data-act="pushGo" data-by="tomorrow">Tomorrow<small>${fmt(st)}</small></button></div>
+    <div class="workrow pp-at"><span class="unit">or at</span><input type="time" id="pushAt" value="${hm(Math.min(base + 60, 1440 - (en - st)))}"><button class="ghost sm" data-act="pushGo" data-by="at">Push</button></div>
+  </div>`;
+}
+function pushTarget(el) {
+  const d = el.closest('.pushpick').dataset, st = +d.st, en = +d.en, len = en - st;
+  let date = d.date, ns;
+  if (el.dataset.by === 'tomorrow') { date = ymd(addDays(parse(d.date), 1)); ns = st; }
+  else if (el.dataset.by === 'at') {
+    const v = $('#pushAt', el.closest('.pushpick')).value; if (!v) { toast('Pick a time first'); return null; }
+    ns = toMin(v);
+    if (date === todayStr() && ns < nowMin()) { toast('That time has already passed today'); return null; }
+  } else ns = pushBase(date, st) + +el.dataset.by;
+  if (ns + len > 1440) { toast('That would run past midnight. Try Tomorrow instead.'); return null; }
+  return { date, start: hm(ns), end: hm(ns + len), label: `${date !== d.date ? 'tomorrow ' : ''}${fmt(ns)}` };
+}
+
 /* ---------- end-of-block check-in ----------
    A study block locks in place once it starts (so it stops sliding later), and when it ends you're asked
    how it went: finished the whole thing (its other blocks disappear), worked on it but not done (log it,
@@ -2054,6 +2134,21 @@ function checkinHtml(p, n = 1) {
   const left = Math.max(0, taskTotal(t) - loggedMin(t.id) - (en - st));
   const day = p.date === todayStr() ? 'Today' : p.date === ymd(addDays(new Date(), -1)) ? 'Yesterday' : prettyDate(p.date);
   const more = ui.ciMore === p.id;
+  if (isTest(t.type)) {
+    const len = en - st, parts = [15, 30, 45, 60, 90, 120, 150, 180].filter(m => m < len);
+    return `<div class="ci-h"><span>⏱ Study block ended · ${day} ${fmt(st)} – ${fmt(en)}</span>${n > 1 ? `<span class="ci-n">1 of ${n}</span>` : ''}</div>
+    <b class="ci-t">${esc(t.title)}</b>
+    <span class="ci-s">${esc(c.name)} · ${testWhen(t)}</span>
+    <div class="ci-q">Did you get this study block done?</div>
+    <div class="ci-a">
+      <button class="primary" data-act="ciLog" data-pin="${p.id}" data-add="0">✓ Done · counts toward the ${TYPES[t.type].label.toLowerCase()}</button>
+      <button class="ghost ${more ? 'on' : ''}" data-act="ciMore" data-pin="${p.id}">Did some of it</button>
+      <button class="ghost" data-act="ciMiss" data-pin="${p.id}">Didn't get to it</button>
+    </div>
+    ${more ? `<div class="ci-more"><span>About how much did you get through? The rest is planned again.</span>
+      <div class="ci-chips">${parts.map(m => `<button class="ghost sm" data-act="ciPart" data-pin="${p.id}" data-min="${m}">${dur(m)}</button>`).join('')}</div></div>` : ''}
+    <div class="ci-f"><button class="link" data-act="ciLater">Ask me later</button></div>`;
+  }
   return `<div class="ci-h"><span>⏱ Block ended · ${day} ${fmt(st)} – ${fmt(en)}</span>${n > 1 ? `<span class="ci-n">1 of ${n}</span>` : ''}</div>
     <b class="ci-t">${esc(t.title)}</b>
     <span class="ci-s">${esc(c.name)} · ${TYPES[t.type].label} · due ${prettyDate(t.due)}</span>
@@ -2088,6 +2183,12 @@ const pinById = id => (state.pins || []).find(p => p.id === id);
 function logPin(p) {
   state.log.push({ id: uid(), taskId: p.taskId, date: p.date, start: p.start, end: p.end });
   state.pins = state.pins.filter(x => x.id !== p.id);
+}
+function studyToast(t, m, add) {
+  const left = Math.max(0, taskTotal(t) - loggedMin(t.id));
+  if (isTest(t.type)) toast(left ? `✓ ${dur(m)} toward ${t.title}. ${dur(left)} of study left before the ${TYPES[t.type].label.toLowerCase()}.${nextBlockText(t.id)}`
+    : `🎉 All planned study for ${t.title} is done. Good luck!`);
+  else toast(`✓ Logged ${dur(m)}${add ? ` and added ${dur(add)}` : ''}. ${dur(left)} to go.${nextBlockText(t.id)}`);
 }
 function nextBlockText(tid) {
   const n = plan.sessions.filter(x => x.taskId === tid).sort((a, b) => a.abs - b.abs)[0];
@@ -2423,7 +2524,13 @@ function digestLines(key) {
     cls.length ? `🎓 ${cls.length} class${cls.length > 1 ? 'es' : ''}, first at ${fmt(cls.sort((a, b) => a.start - b.start)[0].start)}` : null,
     ...occ.map(o => `✦ ${o.t.title} at ${fmt(o.start)}`),
     res.length ? `⚗ Research ${res.map(o => `${fmt(o.start)} – ${fmt(o.end)}`).join(', ')}` : null,
-    due.length ? `⏳ Due: ${due.slice(0, 4).map(t => `${t.title} (${dayWord(t.due)} ${fmt(toMin(t.dueTime))})`).join(', ')}${due.length > 4 ? ` +${due.length - 4} more` : ''}` : '⏳ Nothing due in the next 3 days',
+    ...(() => {
+      const w = due.filter(t => !isTest(t.type)), x = due.filter(t => isTest(t.type));
+      return [
+        w.length ? `⏳ Due: ${w.slice(0, 4).map(t => `${t.title} (${dayWord(t.due)} ${fmt(toMin(t.dueTime))})`).join(', ')}${w.length > 4 ? ` +${w.length - 4} more` : ''}` : x.length ? null : '⏳ Nothing due in the next 3 days',
+        x.length ? `📝 Coming up: ${x.slice(0, 3).map(t => `${t.title} (${dayWord(t.due)} ${fmt(toMin(t.dueTime))})`).join(', ')}` : null,
+      ];
+    })(),
     goals.length ? `🎯 Goals left: ${goals.slice(0, 3).join(', ')}${goals.length > 3 ? ` +${goals.length - 3} more` : ''}` : null,
     `${ld.lvl === 'heavy' ? '🔥' : ld.lvl === 'light' ? '🌿' : '⚖'} ${LOAD_WORD[ld.lvl]} day`,
   ].filter(Boolean);

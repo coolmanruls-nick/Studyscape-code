@@ -760,3 +760,13 @@ button.mm-opt:hover { background: rgba(255,255,255,0.07); }
 .blk.checkin::after { content: "?"; position: absolute; top: 4px; right: 7px; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 800; background: var(--c); color: #0b0d1a; animation: ciPulse 1.6s ease-in-out infinite; }
 @keyframes ciPulse { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--c) 30%, transparent); } }
 .ti.ci .ck { border-color: var(--c); color: var(--c); font-weight: 800; animation: ciPulse 1.6s ease-in-out infinite; }
+
+/* ---------- Push ahead ---------- */
+.pushpick { margin-top: 10px; padding: 10px; border-radius: 12px; background: rgba(255,255,255,0.04); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; animation: ciIn .25s ease both; }
+.pushpick.hidden { display: none; }
+.pp-h { font-size: 11px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.pp-chips { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.pp-chips button { display: flex; flex-direction: column; align-items: center; justify-content: center; height: auto; padding: 6px 4px; line-height: 1.15; gap: 1px; }
+.pp-chips button small { font-size: 10.5px; font-weight: 500; opacity: .75; }
+.pp-chips button:disabled { opacity: .35; cursor: not-allowed; }
+.pp-at { align-items: center; }
