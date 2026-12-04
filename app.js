@@ -115,7 +115,12 @@ function demo() {
     settings: {
       maxSession: 90, breakMin: 10, bufferDays: 1, classBuffer: 10,
       remindSessions: 10, remindClasses: 0,
-      remindDefaults: { deadline: [1440], event: [15], research: [10], special: [0] },
+      remindDefaults: { deadline: [1440], exam: [4320, 1440], event: [15], research: [10], special: [0] },
+      longAfter: 120, longBreak: 30,      // a longer break after 2h of back-to-back study
+      digestTime: 480,                    // morning summary at 8:00 AM (0 = off)
+      showClasses: 1,                     // show class blocks on the calendar
+      wakeHours: 16,                      // waking hours per day, for the balance bar
+      schoolMax: 10,                      // burnout warning: this many hours of school 3 days in a row
     },
   };
 }
@@ -133,7 +138,7 @@ function demoMeetings() {
 
 function blank() {
   const s = demo();
-  return { ...s, demo: false, courses: [], tasks: [], log: [], skips: [], blocked: [], pins: [], goals: {}, goalsDismissed: {}, exported: {} };
+  return { ...s, demo: false, courses: [], tasks: [], log: [], skips: [], blocked: [], pins: [], life: [], goals: {}, goalsDismissed: {}, exported: {} };
 }
 
 function load() {
@@ -142,6 +147,8 @@ function load() {
     if (s && s.availability) {
       const st = { ...blank(), ...s, settings: { ...blank().settings, ...(s.settings || {}) } };
       st.courses.forEach(c => { c.meetings ||= []; });
+      st.created ||= Date.now();
+      st.life = (st.life || []).filter(b => b.date >= ymd(addDays(new Date(), -90)));
       // sample data saved before class times existed: give it some
       if (st.demo && !st.courses.some(c => c.meetings.length)) {
         const m = demoMeetings(); st.courses.forEach(c => { c.meetings = m[c.id] || []; });
@@ -159,7 +166,7 @@ const save = () => {
 };
 
 const ui = { mode: 'week', anchor: new Date(), scrolled: false, showDone: false };
-let plan = { sessions: [], risk: {}, overdue: [] };
+let plan = { sessions: [], risk: {}, overdue: [], longBreaks: [] };
 
 const course = id => state.courses.find(c => c.id === id) || { id: '', name: 'General', color: NEUTRAL };
 const task = id => state.tasks.find(t => t.id === id);
@@ -243,6 +250,7 @@ function flexOn(key) {
     ...meetingsOn(key).map(x => [x.start - buf, x.end + buf]),
     ...fixedOccurrencesOn(key).map(o => [o.start, o.end]),
     ...claimedOn(key),
+    ...lifeOn(key),
     ...[...state.log, ...(state.pins || []), ...state.skips].filter(b => b.date === key).map(b => [toMin(b.start), toMin(b.end)]),
   ];
   const avail = (state.availability[parse(key).getDay()] || []).map(w => [toMin(w.start), toMin(w.end)]);
@@ -278,6 +286,9 @@ function occurrencesOn(key) {
   return [...fixedOccurrencesOn(key), ...flexOn(key).placed].filter(o => o.end > o.start).sort((a, b) => a.start - b.start);
 }
 // free-time windows on a date, minus classes (with travel buffer), events/research and any extra busy ranges
+// "Right now" life time (gym, work, family…) and "done for today" blocks on a date
+const lifeBlocks = key => (state.life || []).filter(b => b.date === key);
+const lifeOn = key => lifeBlocks(key).map(b => [toMin(b.start), toMin(b.end)]);
 function freeOn(key, extra = []) {
   if (state.blocked.includes(key)) return [];
   const buf = state.settings.classBuffer || 0;
@@ -286,6 +297,7 @@ function freeOn(key, extra = []) {
     ...meetingsOn(key).map(x => [x.start - buf, x.end + buf]),
     ...occurrencesOn(key).map(o => [o.start, o.end]),
     ...claimedOn(key),
+    ...lifeOn(key),
     ...extra,
   ]);
 }
@@ -381,10 +393,24 @@ function schedule() {
     return m;
   };
 
+  // back-to-back study turns into a longer break after S.longAfter minutes (unless you chose to keep going)
+  const longBreaks = [], keep = new Set(state.keepGoing || []);
+  let runMin = 0, lastEnd = null;
   for (const w of wins) {
     let t = w.s;
     while (w.e - t >= MIN_SESSION) {
       const dn = Math.floor(t / 1440);
+      const cont = lastEnd != null && Math.floor(lastEnd / 1440) === dn && t - lastEnd <= (S.breakMin || 0) + 5;
+      if (!cont) runMin = 0;
+      if (S.longAfter && cont && runMin >= S.longAfter) {
+        const at = lastEnd - dn * 1440, key = `${ymd(fromDayNum(dn))}|${hm(at)}`;
+        runMin = 0;
+        if (!keep.has(key)) {
+          longBreaks.push({ key, date: ymd(fromDayNum(dn)), start: at, end: at + S.longBreak });
+          t = Math.max(t, lastEnd + S.longBreak);
+          continue;
+        }
+      }
       let best = null, bestScore = -1;
       for (const j of jobs) {
         if (j.rem <= 0) continue;
@@ -410,6 +436,7 @@ function schedule() {
       sessions.push({ id: `${best.t.id}@${t}`, taskId: best.t.id, abs: t, date: ymd(fromDayNum(dn)), start: sMin, end: sMin + len });
       best.rem -= len;
       best.perDay[dn] = (best.perDay[dn] || 0) + 1;
+      runMin += len; lastEnd = t + len;
       t += len + S.breakMin;
     }
   }
@@ -431,7 +458,72 @@ function schedule() {
 
   const risk = {};
   for (const j of jobs) if (j.rem > 0) risk[j.t.id] = j.rem;
-  return { sessions, risk, overdue };
+  return { sessions, risk, overdue, longBreaks };
+}
+
+/* ---------- "Right now" mode ---------- */
+const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+function activeLife() {
+  const m = nowMin();
+  return lifeBlocks(todayStr()).find(b => toMin(b.start) <= m && m < toMin(b.end));
+}
+function currentMode() {
+  const b = activeLife();
+  if (b) return { kind: b.kind === 'off' ? 'off' : 'life', block: b };
+  if (ui.schoolPick && Date.now() - ui.schoolPick < 2 * 3600e3) return { kind: 'school' };   // you picked School yourself
+  const m = nowMin(), inFree = (state.availability[new Date().getDay()] || []).some(w => toMin(w.start) <= m && m < toMin(w.end));
+  return { kind: inFree && !state.blocked.includes(todayStr()) ? 'school' : 'life', auto: true };
+}
+function renderMode() {
+  const el = $('#modePill'); if (!el) return;
+  const m = currentMode();
+  el.className = `ghost modepill m-${m.kind}${m.auto ? ' auto' : ''}`;
+  el.innerHTML = m.kind === 'off' ? '🌙 Done for today ▾'
+    : m.kind === 'life' && !m.auto ? `🏠 ${esc(m.block.label)} · until ${fmt(toMin(m.block.end))} ▾`
+    : m.kind === 'life' ? '🏠 Life ▾' : '🎓 School ▾';
+  el.title = m.auto ? (m.kind === 'school' ? 'You\'re in your study hours. Click if you\'re doing something else.' : 'Outside your study hours') : 'Click to change what you\'re doing';
+}
+function startLife(mins, label, kind = 'life') {
+  ui.schoolPick = 0;
+  const key = todayStr(), m = nowMin(), start = Math.floor(m / 5) * 5;
+  let end;
+  if (kind === 'off') end = 1439;
+  else if (mins === 'tonight') {
+    const lastFree = Math.max(0, ...(state.availability[new Date().getDay()] || []).map(w => toMin(w.end)));
+    end = lastFree > m + 30 ? lastFree : 1439;
+  } else end = Math.min(1439, start + Number(mins));
+  const cur = activeLife();
+  if (cur) { cur.end = hm(start); if (toMin(cur.end) - toMin(cur.start) < 5) state.life = state.life.filter(b => b !== cur); }
+  const moved = plan.sessions.filter(x => x.date === key && x.start < end && start < x.end && x.abs + (x.end - x.start) > nowAbs()).length;
+  (state.life ||= []).push({ id: uid(), date: key, start: hm(start), end: hm(end), label: kind === 'off' ? 'Done for today' : label || 'Life', kind });
+  state.pins = (state.pins || []).filter(p => !(p.date === key && toMin(p.start) < end && start < toMin(p.end)));
+  save(); hidePop(); render();
+  toast(kind === 'off' ? `🌙 Done for today. ${moved ? `${moved} study session${moved > 1 ? 's' : ''} moved to other days.` : 'Rest up.'}`
+    : `🏠 ${label || 'Life'} until ${fmt(end)}.${moved ? ` ${moved} study session${moved > 1 ? 's' : ''} moved out of the way.` : ''} Study reminders are paused.`);
+}
+
+/* ---------- school vs life balance ---------- */
+function balanceOf(key) {
+  const occ = occurrencesOn(key);
+  const school = meetingsOn(key).reduce((a, x) => a + x.end - x.start, 0)
+    + plan.sessions.filter(x => x.date === key).reduce((a, x) => a + x.end - x.start, 0)
+    + state.log.filter(l => l.date === key).reduce((a, l) => a + toMin(l.end) - toMin(l.start), 0)
+    + occ.filter(o => o.t.type === 'research').reduce((a, o) => a + o.end - o.start, 0);
+  const life = lifeOn(key).reduce((a, [x, y]) => a + y - x, 0)
+    + occ.filter(o => o.t.type !== 'research').reduce((a, o) => a + o.end - o.start, 0);
+  return { school, life };
+}
+function weekBalance(ws) {
+  const S = state.settings, waking = (S.wakeHours || 16) * 60, max = (S.schoolMax || 10) * 60;
+  const days = [...Array(7)].map((_, i) => { const key = ymd(addDays(ws, i)); return { key, ...balanceOf(key) }; });
+  const risk = [];
+  let run = [];
+  for (const d of [...days, { school: 0 }]) {
+    if (d.school >= max) run.push(d.key);
+    else { if (run.length >= 3) risk.push(...run); run = []; }
+  }
+  const school = days.reduce((a, d) => a + d.school, 0), life = days.reduce((a, d) => a + d.life, 0);
+  return { days, school, life, waking: waking * 7, risk, max };
 }
 
 /* =========================================================
@@ -442,6 +534,7 @@ function render() {
   plan = schedule();
   $$('#viewSeg button').forEach(b => b.classList.toggle('on', b.dataset.view === ui.mode));
   renderBanner();
+  renderMode();
   renderNext();
   renderToday();
   renderGoals();
@@ -454,12 +547,25 @@ function renderBanner() {
   const el = $('#banner');
   const riskIds = Object.keys(plan.risk);
   let html = '';
-  // start of a new week: nudge to set goals
-  const wk = weekKey(new Date());
-  const hasGoals = goalTargets().some(g => goalLines(wk, g.id).length);
-  if (!hasGoals && !state.goalsDismissed?.[wk] && (state.courses.length || state.tasks.some(t => t.type === 'research'))) {
-    html += `<div class="banner goal"><span>🎯 New week! What do you want to get done? Set your goals and they'll show up inside your study boxes.</span><span class="grow"></span>
-      <button class="ghost sm" data-act="dismissGoals">Not now</button><button class="primary sm" data-act="goals">Set this week's goals</button></div>`;
+  // Sunday (for the coming week) or the start of the week: one screen to plan it
+  const pw = planWeekKey();
+  if (!state.weekPlanned?.[pw] && !state.goalsDismissed?.[pw] && (state.courses.length || state.tasks.length)) {
+    const wl = weekLoad(parse(pw));
+    html += `<div class="banner goal"><span>🗓 ${new Date().getDay() === 0 ? 'New week tomorrow' : 'New week'}! Take 2 minutes to plan it: check what's due, confirm your free time and set goals.
+      <i class="wkload ld-${wl.lvl}">${LOAD_WORD[wl.lvl]} week</i></span><span class="grow"></span>
+      <button class="ghost sm" data-act="dismissGoals">Not now</button><button class="primary sm" data-act="planWeek">Plan my week</button></div>`;
+  }
+  // backup nudge after 30 days (an online backup through phone sync counts)
+  const onlineBackup = sync.opts?.backup && sync.lastSync && Date.now() - sync.lastSync < 3 * 864e5;
+  const since = Math.floor((Date.now() - (state.lastBackup || state.created || Date.now())) / 864e5);
+  if (!state.demo && state.tasks.length && !onlineBackup && since >= 30 && !(state.backupSnooze > Date.now())) {
+    html += `<div class="banner"><span>💾 ${state.lastBackup ? `It's been ${since} days since your last backup.` : `You haven't backed up your planner yet.`} Save a copy in case this browser gets cleared.</span><span class="grow"></span>
+      <button class="ghost sm" data-act="snoozeBackup">In a week</button><button class="primary sm" data-act="export">⬇ Export backup</button></div>`;
+  }
+  const wb = weekBalance(startOfWeek(new Date())), upcomingRisk = wb.risk.filter(k => k >= todayStr());
+  if (upcomingRisk.length && !state.burnoutDismissed?.[weekKey(new Date())]) {
+    html += `<div class="banner warn"><span>🔥 Heads up: ${upcomingRisk.map(k => DOW[parse(k).getDay()]).join(', ')} each have ${state.settings.schoolMax}h+ of school back to back. That's a burnout risk. Consider taking an evening off or moving work to a lighter day.</span><span class="grow"></span>
+      <button class="ghost sm" data-act="dismissBurnout">Got it</button><button class="primary sm" data-act="planWeek">Rebalance my week</button></div>`;
   }
   if (state.demo) {
     html += `<div class="banner"><span>👋 You're looking at sample data so you can see how it works.</span><span class="grow"></span>
@@ -524,7 +630,8 @@ function countdown(m) {
 function renderToday() {
   const key = todayStr(), d = new Date();
   $('#todayDate').textContent = `${DOW_LONG[d.getDay()]}, ${MON[d.getMonth()]} ${d.getDate()}`;
-  const classes = [...meetingsOn(key), ...occurrencesOn(key).map(o => ({ occ: o, start: o.start, end: o.end }))];
+  const classes = [...(state.settings.showClasses === 0 ? [] : meetingsOn(key)), ...occurrencesOn(key).map(o => ({ occ: o, start: o.start, end: o.end })),
+    ...lifeBlocks(key).map(b => ({ life: b, start: toMin(b.start), end: toMin(b.end) }))];
   const items = [
     ...state.log.filter(l => l.date === key).map(l => ({ done: true, id: l.id, taskId: l.taskId, start: toMin(l.start), end: toMin(l.end), label: 'Completed' })),
     ...plan.sessions.filter(s => s.date === key).map(s => ({ done: false, ...s })),
@@ -543,10 +650,18 @@ function renderToday() {
     if (!i.cls) {
       const gap = prevStudyEnd == null ? -1 : i.start - prevStudyEnd;
       prevStudyEnd = i.end;
+      const lb = plan.longBreaks.find(b => b.date === key && b.start === i.start - gap);
+      if (lb) return `<div class="ti brkrow long"><span>🧘 Long break · ${gap}m</span><button class="ghost sm" data-act="keepGoing" data-key="${lb.key}">Keep going</button></div>` + todayItem(i);
       if (gap > 0 && gap <= 30) return `<div class="ti brkrow"><span>☕ Break · ${gap}m</span></div>` + todayItem(i);
       return todayItem(i);
     }
     prevStudyEnd = null;
+    if (i.cls.life) {
+      const b = i.cls.life;
+      return `<div class="ti cls life" style="--c:${b.kind === 'off' ? '#818cf8' : '#5eead4'}" data-life="${b.id}">
+        <div class="sw"></div><div class="tt"><b>${esc(b.label)}</b><span>${fmt(i.cls.start)} – ${fmt(i.cls.end)} · ${b.kind === 'off' ? 'Rest' : 'Life'}</span></div>
+        <div class="ck cl">${b.kind === 'off' ? '🌙' : '🏠'}</div></div>`;
+    }
     if (i.cls.occ) {
       const o = i.cls.occ, t = o.t, col = t.courseId ? course(t.courseId).color : TYPES[t.type].color;
       return `<div class="ti cls" style="--c:${col}" data-occ="${t.id}|${o.nat}">
@@ -599,8 +714,11 @@ function urgencyLabel(t) {
 function renderDeadlines() {
   const now = nowAbs();
   const active = state.tasks.filter(t => !t.done && isDeadline(t)).sort((a, b) => dueAbs(a) - dueAbs(b));
-  const done = state.tasks.filter(t => t.done && isDeadline(t));
-  if (!active.length && !done.length) {
+  const allDone = state.tasks.filter(t => t.done && isDeadline(t));
+  // finished more than 2 weeks ago: folded into "archived" so the list stays short
+  const cut = ymd(addDays(new Date(), -14));
+  const done = allDone.filter(t => t.due >= cut), archived = allDone.filter(t => t.due < cut).sort((a, b) => dueAbs(b) - dueAbs(a));
+  if (!active.length && !allDone.length) {
     $('#deadlines').innerHTML = `<div class="empty">No deadlines yet. Add an assignment, quiz or exam.</div>`;
     return;
   }
@@ -621,7 +739,9 @@ function renderDeadlines() {
   };
   $('#deadlines').innerHTML = (active.map(row).join('') || `<div class="empty">Everything's done. Nice work!</div>`)
     + (done.length ? `<div class="donecount" data-act="toggleShowDone">${ui.showDone ? '▾' : '▸'} ${done.length} completed</div>` : '')
-    + (ui.showDone ? done.map(row).join('') : '');
+    + (ui.showDone ? done.map(row).join('') : '')
+    + (archived.length ? `<div class="donecount" data-act="toggleArchived">${ui.showArchived ? '▾' : '▸'} 🗄 ${archived.length} archived (done 2+ weeks ago)</div>` : '')
+    + (ui.showArchived ? archived.map(row).join('') : '');
 }
 
 function renderStats() {
@@ -647,7 +767,21 @@ function renderStats() {
     <div class="bars">${days.map(k => `<div class="bcol" title="${prettyDate(k)}: ${dur(doneBy[k] || 0)} done, ${dur(planBy[k] || 0)} planned">
       <i class="d" style="height:${(doneBy[k] || 0) / max * 100}%"></i><i class="p" style="height:${(planBy[k] || 0) / max * 100}%"></i></div>`).join('')}</div>
     <div class="blabels">${days.map(k => `<span class="${k === today ? 't' : ''}">${DOW[parse(k).getDay()][0]}</span>`).join('')}</div>
-    <div class="legend"><span><i style="background:#34e0a1"></i>Done</span><span><i style="background:linear-gradient(90deg,#8b5cf6,#22d3ee)"></i>Planned</span></div>`;
+    <div class="legend"><span><i style="background:#34e0a1"></i>Done</span><span><i style="background:linear-gradient(90deg,#8b5cf6,#22d3ee)"></i>Planned</span></div>
+    ${balanceHtml(ws)}`;
+}
+function balanceHtml(ws) {
+  const b = weekBalance(ws), pct = m => Math.round(m / b.waking * 100);
+  const free = Math.max(0, b.waking - b.school - b.life);
+  const share = b.school + b.life ? Math.round(b.school / (b.school + b.life) * 100) : 0;
+  return `<div class="bal">
+    <div class="bal-h"><b>⚖ School vs life</b><span>${share}% school</span></div>
+    <div class="balbar" title="Out of ${hrs(b.waking)} waking hours this week"><i class="s" style="width:${pct(b.school)}%"></i><i class="l" style="width:${pct(b.life)}%"></i></div>
+    <div class="baldays">${b.days.map(d => `<div class="${b.risk.includes(d.key) ? 'risk' : ''}" title="${prettyDate(d.key)}: ${hrs(d.school)} school, ${hrs(d.life)} life">
+      <i class="s" style="height:${Math.min(100, d.school / (state.settings.wakeHours * 60) * 100)}%"></i><i class="l" style="height:${Math.min(100, d.life / (state.settings.wakeHours * 60) * 100)}%"></i></div>`).join('')}</div>
+    <div class="legend"><span><i style="background:var(--bal-s)"></i>School ${hrs(b.school)}</span><span><i style="background:var(--bal-l)"></i>Life ${hrs(b.life)}</span><span><i style="background:rgba(255,255,255,0.12)"></i>Open ${hrs(free)}</span></div>
+    ${b.risk.length ? `<div class="balwarn">🔥 Burnout risk: ${b.risk.length} days in a row with ${state.settings.schoolMax}h+ of school</div>` : ''}
+  </div>`;
 }
 
 function hourRange() {
@@ -662,24 +796,47 @@ function hourRange() {
   return { H0: Math.max(0, Math.min(lo - 1, 8)), H1: Math.min(24, Math.max(hi + 1, 22)) };
 }
 
+/* How full is a day? classes + events + study (planned and done), in minutes */
+function loadOf(key) {
+  const cls = meetingsOn(key).reduce((a, x) => a + x.end - x.start, 0);
+  const ev = occurrencesOn(key).reduce((a, o) => a + o.end - o.start, 0);
+  const st = plan.sessions.filter(x => x.date === key).reduce((a, x) => a + x.end - x.start, 0)
+    + state.log.filter(l => l.date === key).reduce((a, l) => a + toMin(l.end) - toMin(l.start), 0);
+  const due = state.tasks.filter(t => isDeadline(t) && !t.done && t.due === key).length;
+  const total = cls + ev + st;
+  const lvl = state.blocked.includes(key) && !total ? 'off' : total > 420 || (total > 300 && due >= 2) ? 'heavy' : total >= 180 ? 'normal' : 'light';
+  return { cls, ev, st, due, total, lvl };
+}
+function weekLoad(ws) {
+  const days = [...Array(7)].map((_, i) => loadOf(ymd(addDays(ws, i))));
+  const total = days.reduce((a, d) => a + d.total, 0), heavyDays = days.filter(d => d.lvl === 'heavy').length;
+  return { days, total, heavyDays, lvl: total > 2400 || heavyDays >= 3 ? 'heavy' : total >= 1200 ? 'normal' : 'light' };
+}
+const LOAD_WORD = { light: 'Light', normal: 'Normal', heavy: 'Heavy', off: 'Day off' };
+const loadTip = l => `${LOAD_WORD[l.lvl]} day · ${hrs(l.total)} busy (${hrs(l.cls)} class, ${hrs(l.st)} study, ${hrs(l.ev)} events)${l.due ? ` · ${l.due} due` : ''}`;
+
 function renderWeek() {
   const ws = startOfWeek(ui.anchor), days = [...Array(7)].map((_, i) => addDays(ws, i));
   const { H0, H1 } = hourRange(), height = (H1 - H0) * 60 * PPM;
   const y = m => (clamp(m, H0 * 60, H1 * 60) - H0 * 60) * PPM;
   const tk = todayStr(), now = new Date(), nowM = now.getHours() * 60 + now.getMinutes();
   const e = days[6];
-  $('#rangeLabel').textContent = ws.getMonth() === e.getMonth()
+  const wl = weekLoad(ws), nl = weekLoad(addDays(ws, 7)), wkBal = weekBalance(ws);
+  $('#rangeLabel').innerHTML = (ws.getMonth() === e.getMonth()
     ? `${MON_LONG[ws.getMonth()]} ${ws.getDate()} – ${e.getDate()}, ${e.getFullYear()}`
-    : `${MON[ws.getMonth()]} ${ws.getDate()} – ${MON[e.getMonth()]} ${e.getDate()}, ${e.getFullYear()}`;
+    : `${MON[ws.getMonth()]} ${ws.getDate()} – ${MON[e.getMonth()]} ${e.getDate()}, ${e.getFullYear()}`)
+    + ` <span class="wkload ld-${wl.lvl}" title="${hrs(wl.total)} busy this week · ${wl.heavyDays} heavy day${wl.heavyDays === 1 ? '' : 's'}">${LOAD_WORD[wl.lvl]} week · ${hrs(wl.total)}</span>`
+    + (nl.lvl === 'heavy' ? ` <span class="wkload ld-heavy next" data-act="next" title="${hrs(nl.total)} busy next week">Next week: heavy ⚠</span>` : '');
 
   const head = days.map(d => {
     const key = ymd(d), blocked = state.blocked.includes(key);
     const free = freeOn(key).reduce((a, [s, e]) => a + e - s, 0);
-    const sp = specialsOn(key).length;
-    return `<div class="dh ${key === tk ? 'today' : ''} ${key < tk ? 'past' : ''} ${blocked ? 'blocked' : ''} ${sp ? 'special' : ''}" data-act="toggleDay" data-day="${key}"
+    const sp = specialsOn(key).length, ld = loadOf(key), burn = wkBal.risk.includes(key);
+    return `<div class="dh ld-${ld.lvl} ${key === tk ? 'today' : ''} ${key < tk ? 'past' : ''} ${blocked ? 'blocked' : ''} ${sp ? 'special' : ''}" data-act="toggleDay" data-day="${key}"
       title="${blocked ? 'Day off. Click to make it a study day again' : 'Click to mark as a day off'}">
       <span class="dow">${DOW[d.getDay()]}</span><span class="dnum">${d.getDate()}</span>
-      <span class="dmeta">${blocked ? '☾ day off' : free ? hrs(free) + ' free' : 'no free time'}</span></div>`;
+      <span class="dmeta">${blocked ? '☾ day off' : free ? hrs(free) + ' free' : 'no free time'}</span>
+      <span class="ldtag" title="${loadTip(ld)}${burn ? ` · 🔥 part of a ${state.settings.schoolMax}h+ school streak` : ''}">${ld.lvl === 'off' ? '' : LOAD_WORD[ld.lvl]}${burn ? ' 🔥' : ''}</span></div>`;
   }).join('');
 
   const allday = days.map(d => {
@@ -702,13 +859,18 @@ function renderWeek() {
     }
     // everything that takes up time on this day; overlapping ones get laid out side by side
     const items = [];
-    for (const x of meetingsOn(key)) items.push({ s: x.start, e: x.end, r: st => {
+    for (const x of state.settings.showClasses === 0 ? [] : meetingsOn(key)) items.push({ s: x.start, e: x.end, r: st => {
       const h = y(x.end) - y(x.start) - 3;
       return `<div class="blk class ${h < 46 ? 'compact' : ''}" data-cls="${x.c.id}|${x.m.id}|${key}" style="--c:${x.c.color};top:${y(x.start) + 1}px;height:${h}px;${st}">
         <div class="b-course">${esc(x.m.kind)}${x.m.place ? ' · ' + esc(x.m.place) : ''}</div><div class="b-title">${esc(x.c.name || 'Class')}</div>
         <div class="b-time">${fmt(x.start)} – ${fmt(x.end)}</div></div>`;
     } });
     for (const o of occurrencesOn(key)) items.push({ s: o.start, e: o.end, grp: 'occ:' + o.t.type, o, r: st => occBlock(o, key, y, st) });
+    for (const b of lifeBlocks(key)) {
+      const s0 = toMin(b.start), e0 = toMin(b.end);
+      items.push({ s: s0, e: e0, r: st => `<div class="blk life ${b.kind === 'off' ? 'off' : ''} ${y(e0) - y(s0) < 46 ? 'compact' : ''}" data-life="${b.id}" style="top:${y(s0) + 1}px;height:${y(e0) - y(s0) - 3}px;${st}">
+        <div class="b-course">${b.kind === 'off' ? 'Rest' : 'Life'}</div><div class="b-title">${b.kind === 'off' ? '🌙' : '🏠'} ${esc(b.label)}</div><div class="b-time">${fmt(s0)} – ${fmt(e0)}</div></div>` });
+    }
     for (const l of state.log.filter(l => l.date === key)) {
       const t = task(l.taskId); if (!t) continue;
       const s = toMin(l.start), e = toMin(l.end);
@@ -723,8 +885,12 @@ function renderWeek() {
       ...state.log.filter(l => l.date === key).map(l => [toMin(l.start), toMin(l.end)]),
       ...plan.sessions.filter(s => s.date === key).map(s => [s.start, s.end]),
     ].sort((a, b) => a[0] - b[0]);
+    const lbs = plan.longBreaks.filter(b => b.date === key);
+    for (const b of lbs) html += `<div class="brk long" style="top:${y(b.start)}px;height:${y(b.end) - y(b.start)}px"><span>🧘 Long break · ${b.end - b.start}m</span>
+      <button class="ghost sm" data-act="keepGoing" data-key="${b.key}" title="Skip this break and keep studying">Keep going</button></div>`;
     for (let i = 1; i < study.length; i++) {
       const gap = study[i][0] - study[i - 1][1];
+      if (lbs.some(b => b.start === study[i - 1][1])) continue;
       if (gap > 0 && gap <= 30) html += `<div class="brk" style="top:${y(study[i - 1][1])}px;height:${y(study[i][0]) - y(study[i - 1][1])}px"><span>☕ Break · ${gap}m</span></div>`;
     }
     // big DUE / QUIZ / EXAM boxes
@@ -852,6 +1018,7 @@ function occBlock(o, key, y, st = '') {
 function renderMonth() {
   const a = ui.anchor, first = new Date(a.getFullYear(), a.getMonth(), 1), start = startOfWeek(first);
   $('#rangeLabel').textContent = `${MON_LONG[a.getMonth()]} ${a.getFullYear()}`;
+  const lvlOf = key => loadOf(key);
   const tk = todayStr();
   const doneBy = {}, planBy = {};
   for (const l of state.log) doneBy[l.date] = (doneBy[l.date] || 0) + toMin(l.end) - toMin(l.start);
@@ -865,7 +1032,8 @@ function renderMonth() {
       ...occurrencesOn(key).filter(o => o.t.type === 'event').map(o => `<div class="chip" style="--c:${o.t.courseId ? course(o.t.courseId).color : TYPES.event.color}" data-task="${o.t.id}">
         <span class="ic">${TYPES.event.icon}</span>${fmt(o.start)} ${esc(o.t.title)}</div>`),
     ];
-    return `<div class="mc ${d.getMonth() !== a.getMonth() ? 'out' : ''} ${key === tk ? 'today' : ''} ${state.blocked.includes(key) ? 'blocked' : ''}" data-act="gotoWeek" data-day="${key}">
+    const ld = lvlOf(key);
+    return `<div class="mc ld-${ld.lvl} ${d.getMonth() !== a.getMonth() ? 'out' : ''} ${key === tk ? 'today' : ''} ${state.blocked.includes(key) ? 'blocked' : ''}" data-act="gotoWeek" data-day="${key}" title="${loadTip(ld)}">
       <div class="mn"><b>${d.getDate()}</b><span class="mins">${tot ? hrs(tot) : ''}</span></div>
       ${tot ? `<div class="heat"><i style="width:${Math.min(100, dm / 240 * 100)}%;background:#34e0a1"></i><i style="width:${Math.min(100 - Math.min(100, dm / 240 * 100), pm / 240 * 100)}%;background:linear-gradient(90deg,#8b5cf6,#22d3ee)"></i></div>` : ''}
       ${dues.slice(0, 3).join('')}${dues.length > 3 ? `<span class="mins">+${dues.length - 3} more</span>` : ''}
@@ -880,7 +1048,26 @@ function renderMonth() {
 function showPop(target) {
   const pop = $('#pop');
   let html, color;
-  if (target.dataset.cls) {
+  if (target.id === 'modePill') {
+    const m = currentMode();
+    color = '#5eead4';
+    html = `<div class="ph"><i></i>Right now</div><h4>What are you doing?</h4>
+      <button class="mm-opt ${m.kind === 'school' ? 'on' : ''}" data-act="modeSchool">🎓 School<small>${m.block ? 'End your life time now and get back to the plan' : 'Study as planned'}</small></button>
+      <div class="mm-opt ${m.kind === 'life' && !m.auto ? 'on' : ''}">🏠 Life stuff<small>Study moves out of the way and study reminders pause</small>
+        <div class="mm-labels">${['Gym', 'Work', 'Family', 'Errands', 'Social', 'Rest'].map(l => `<button type="button" data-act="mLabel" data-l="${l}">${l}</button>`).join('')}</div>
+        <input type="text" id="mmLabel" placeholder="or type what you're doing" value="${m.block && m.kind === 'life' ? esc(m.block.label) : ''}">
+        <div class="mm-durs">${[['30', '30 min'], ['60', '1 hour'], ['120', '2 hours'], ['tonight', 'Until tonight']].map(([v, l]) => `<button type="button" class="ghost sm" data-act="modeLife" data-mins="${v}">${l}</button>`).join('')}</div></div>
+      <button class="mm-opt ${m.kind === 'off' ? 'on' : ''}" data-act="modeOff">🌙 Done for today<small>Clears the rest of today's study and re-plans it</small></button>`;
+  } else if (target.dataset.life) {
+    const b = (state.life || []).find(x => x.id === target.dataset.life); if (!b) return;
+    const live = b === activeLife();
+    color = b.kind === 'off' ? '#818cf8' : '#5eead4';
+    html = `<div class="ph"><i></i>${b.kind === 'off' ? 'Rest' : 'Life'}${live ? ' · now' : ''}</div><h4>${b.kind === 'off' ? '🌙' : '🏠'} ${esc(b.label)}</h4>
+      <p class="muted">${prettyDate(b.date)} · ${fmt(toMin(b.start))} – ${fmt(toMin(b.end))}</p>
+      <p>Study sessions stay out of this time${live ? ' and study reminders are paused' : ''}.</p>
+      <div class="pa">${live ? `<button class="primary" data-act="lifeEnd" data-id="${b.id}">End now · back to school</button>` : ''}
+        <button class="ghost" data-act="lifeRemove" data-id="${b.id}">Remove</button></div>`;
+  } else if (target.dataset.cls) {
     const [cid, mid, key] = target.dataset.cls.split('|');
     const c = state.courses.find(c => c.id === cid), m = c?.meetings.find(m => m.id === mid); if (!m) return;
     const nextDue = state.tasks.filter(t => t.courseId === cid && !t.done && dueAbs(t) > nowAbs()).sort((a, b) => dueAbs(a) - dueAbs(b))[0];
@@ -952,6 +1139,7 @@ function showPop(target) {
   let x = r.right + 10, yy = r.top;
   if (x + pw > innerWidth - 10) x = r.left - pw - 10;
   if (x < 10) x = clamp(r.left, 10, innerWidth - pw - 10);
+  if (target.id === 'modePill') { x = clamp(r.right - pw, 10, innerWidth - pw - 10); yy = r.bottom + 8; }
   yy = clamp(yy, 10, innerHeight - ph - 10);
   pop.style.left = x + 'px'; pop.style.top = yy + 'px';
 }
@@ -1041,7 +1229,8 @@ function taskModal(id, preset) {
     </form>`);
   const f = $('#taskForm');
   let touched = !!ex;
-  let rem = new Set(remindOf(t)), remCat = isTimed(t.type) ? 'timed' : 'deadline';
+  let rem = new Set(remindOf(t)), remCat = remKey(t.type);
+  f.dataset.lastType = t.type;
   let timing = ex && ex.type === 'research' && !ex.flex ? 'fixed' : 'flex';
   let spMode = ex && ex.type === 'special' && !ex.allDay ? 'timed' : 'allday';
   let dateTouched = false;
@@ -1056,12 +1245,13 @@ function taskModal(id, preset) {
   const syncType = () => {
     const type = f.querySelector('input[name=type]:checked').value;
     const work = isWork(type), timed = isTimed(type);
-    const cat = timed ? 'timed' : 'deadline';
+    const cat = remKey(type);
     if (cat !== remCat) {
-      rem = new Set(remDefault(timed ? type : 'deadline')); remCat = cat;
+      rem = new Set(remDefault(cat)); remCat = cat;
       // new item, date not picked yet: blocks start today, deadlines default to a week out
-      if (!ex && !dateTouched) f.due.value = timed ? todayStr() : ymd(addDays(new Date(), 7));
+      if (!ex && !dateTouched && timed !== isTimed(f.dataset.lastType)) f.due.value = timed ? todayStr() : ymd(addDays(new Date(), 7));
     }
+    f.dataset.lastType = type;
     const sp = type === 'special', allDay = sp && spMode === 'allday';
     drawRem(allDay ? 'allday' : timed);
     $$('.spOnly', f).forEach(el => el.classList.toggle('hidden', !sp));
@@ -1145,6 +1335,163 @@ function goalsModal(wk) {
     <div class="actions"><span class="grow"></span><button class="primary" data-act="close">Done</button></div>`, true);
 }
 
+/* ---------- weekly planning ---------- */
+// on Sunday you plan the week that starts tomorrow; any other day, the current week
+const planWeekKey = () => weekKey(new Date().getDay() === 0 ? addDays(new Date(), 1) : new Date());
+function planWeekModal(wk) {
+  const ws = parse(wk), days = [...Array(7)].map((_, i) => ymd(addDays(ws, i)));
+  const wl = weekLoad(ws), end = ymd(addDays(ws, 13));
+  const sc = $('#modal').classList.contains('hidden') ? 0 : $('#modalCard').scrollTop;
+  const due = state.tasks.filter(t => isDeadline(t) && !t.done && t.due >= ymd(new Date()) && t.due <= end).sort((a, b) => dueAbs(a) - dueAbs(b));
+  const g = state.goals?.[wk]?.text || {};
+  openModal(`<h2>🗓 Plan the week of ${prettyDate(wk)}</h2>
+    <p class="lead">Three quick checks and you're set: what's coming up, when you're free, and what you want to get done.</p>
+    <div class="fld pwh">1 · How heavy is it? <span class="wkload ld-${wl.lvl}">${LOAD_WORD[wl.lvl]} week · ${hrs(wl.total)}</span></div>
+    <div class="pwload">${days.map((k, i) => { const l = wl.days[i]; return `<div class="ld-${l.lvl}" title="${loadTip(l)}"><b>${DOW[parse(k).getDay()]}</b><i style="height:${Math.min(100, l.total / 6)}%"></i><span>${l.lvl === 'off' ? 'off' : hrs(l.total)}</span></div>`; }).join('')}</div>
+    <div class="fld pwh" style="margin-top:14px">2 · Coming up (next 2 weeks)
+      <span class="grow"></span><button class="ghost sm" data-act="syllabus">📋 Paste syllabus</button><button class="ghost sm" data-act="add">+ Add</button></div>
+    <div class="pwdue">${due.length ? due.map(t => `<div class="dli u-${urgency(t)}" data-task="${t.id}"><div class="info">${urgencyLabel(t) ? `<i class="upill">${urgencyLabel(t)}</i>` : ''}<b>${TYPES[t.type].icon} ${esc(t.title)}</b>
+      <span>${esc(course(t.courseId).name)} · ${prettyDate(t.due)} ${fmt(toMin(t.dueTime))}${plan.risk[t.id] ? ` <span class="tag risk">${dur(plan.risk[t.id])} short</span>` : ''}</span></div></div>`).join('')
+      : '<div class="empty">Nothing due in the next two weeks. Add anything that\'s missing.</div>'}</div>
+    <div class="fld pwh" style="margin-top:14px">3 · Your free time this week <span class="grow"></span><button class="ghost sm" data-act="avail">Edit weekly free time</button></div>
+    <div class="pwfree">${days.map(k => { const off = state.blocked.includes(k), ws2 = state.availability[parse(k).getDay()] || [];
+      return `<div class="${off ? 'off' : ''}"><b>${DOW[parse(k).getDay()]} ${parse(k).getDate()}</b><span>${off ? '☾ day off' : ws2.length ? ws2.map(w => `${fmt(toMin(w.start))}–${fmt(toMin(w.end))}`).join(', ') : 'no free time'}</span>
+        <button class="ghost sm" data-act="pwDayOff" data-day="${k}" data-wk="${wk}">${off ? 'Make it a study day' : 'Take the day off'}</button></div>`; }).join('')}</div>
+    <div class="fld" style="margin-top:14px">4 · Goals for the week</div>
+    ${goalTargets().map(t => `<label class="goalfld" style="--c:${t.color}"><span><i></i>${esc(t.name)}</span>
+      <textarea data-goal="${t.id}" data-wk="${wk}" rows="2" placeholder="${t.id === '_' ? 'e.g. Gym 3x, sleep before midnight' : 'One goal per line'}">${esc(g[t.id] || '')}</textarea></label>`).join('')}
+    <div class="actions"><button class="ghost" data-act="close">Later</button><span class="grow"></span><button class="primary" data-act="pwDone" data-wk="${wk}">✓ I'm set for the week</button></div>`, true);
+  $('#modalCard').scrollTop = sc;
+}
+
+/* ---------- syllabus quick-add ---------- */
+const MON_IDX = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+function syllabusModal(cid) {
+  ui.syRows = [];
+  openModal(`<h2>📋 Add dates from a syllabus</h2>
+    <p class="lead">Paste the schedule part of a syllabus: one item per line, with a date on each. I'll guess the type (quiz, exam, project, assignment, or a no-class day) and you can fix anything before adding.</p>
+    <form class="syform" onsubmit="return false"><label>Course<select id="syCourse">${state.courses.map(c => `<option value="${c.id}" ${c.id === cid ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}<option value="">No course</option></select></label>
+    <label>Schedule text<textarea id="syText" rows="7" placeholder="Sep 12 – Problem Set 1&#10;Fri Sep 19: Quiz 1&#10;10/3 Midterm exam&#10;Oct 24 Project proposal due 5pm&#10;Nov 26 – No class (Thanksgiving)"></textarea></label></form>
+    <div class="actions" style="margin-top:0"><button class="ghost" data-act="syParse">Find dates</button><span class="hint" id="syInfo"></span></div>
+    <div id="syRows"></div>
+    <div class="actions"><button class="ghost" data-act="close">Cancel</button><span class="grow"></span><button class="primary" id="syAddBtn" data-act="syAdd" disabled>Add to plan</button></div>`, true);
+  let t; $('#syText').addEventListener('input', () => { clearTimeout(t); t = setTimeout(syParse, 500); });
+  $('#syCourse').addEventListener('change', syParse);
+}
+function syParseLine(line, c) {
+  const L = line.trim(); if (!L) return null;
+  let m, y = null, mo = null, d = null, rest = L;
+  const cut = re => { rest = rest.replace(re, ' '); };
+  if ((m = L.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/))) { y = +m[1]; mo = +m[2] - 1; d = +m[3]; cut(m[0]); }
+  else if ((m = L.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b/i))) { mo = MON_IDX[m[1].toLowerCase()]; d = +m[2]; y = m[3] ? +m[3] : null; cut(m[0]); }
+  else if ((m = L.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:,?\s+(\d{4}))?\b/i))) { mo = MON_IDX[m[2].toLowerCase()]; d = +m[1]; y = m[3] ? +m[3] : null; cut(m[0]); }
+  else if ((m = L.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/))) { mo = +m[1] - 1; d = +m[2]; y = m[3] ? (+m[3] < 100 ? 2000 + +m[3] : +m[3]) : null; cut(m[0]); }
+  if (mo == null || d < 1 || d > 31 || mo < 0 || mo > 11) return null;
+  if (y == null) {
+    // no year written: pick the one that fits the course term (or the coming months)
+    const ref = c?.termStart ? parse(c.termStart) : addDays(new Date(), -120);
+    y = ref.getFullYear();
+    if (new Date(y, mo, d) < addDays(ref, -7)) y++;
+  }
+  const date = ymd(new Date(y, mo, d));
+  let time = null;
+  if ((m = rest.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i))) { let h = +m[1] % 12; if (m[3].toLowerCase() === 'pm') h += 12; time = `${pad(h)}:${m[2] || '00'}`; cut(m[0]); }
+  else if (/\bnoon\b/i.test(rest)) { time = '12:00'; cut(/\bnoon\b/i); }
+  else if (/\bmidnight\b/i.test(rest)) { time = '23:59'; cut(/\bmidnight\b/i); }
+  cut(/\b(mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(day|nesday|rsday|urday|sday)?\b\.?/gi);
+  cut(/\bdue\b|\bby\b|\bat\b(?=\s*$)/gi);
+  let title = rest.replace(/[()\[\]]/g, m2 => m2 === '(' || m2 === ')' ? m2 : ' ').replace(/^[\s\-–—:|,•*.]+|[\s\-–—:|,•*]+$/g, '').replace(/\s{2,}/g, ' ').replace(/\(\s*\)/g, '').trim();
+  const low = L.toLowerCase();
+  const type = /no class|no lecture|holiday|recess|reading (day|week)|thanksgiving|spring break|fall break|winter break|campus closed/.test(low) ? 'special'
+    : /\b(final|midterm|exam|test)\b/.test(low) ? 'exam' : /\bquiz/.test(low) ? 'quiz'
+    : /\b(project|presentation|proposal|portfolio|poster)\b/.test(low) ? 'project' : 'assignment';
+  if (!title) title = TYPES[type].label;
+  if (!time) {
+    if (type === 'quiz' || type === 'exam') {
+      const mt = (c?.meetings || []).filter(x => x.days.includes(parse(date).getDay())).sort((a, b) => toMin(a.start) - toMin(b.start))[0];
+      time = mt ? mt.start : '09:00';
+    } else time = '23:59';
+  }
+  return { on: true, type, title, date, time };
+}
+function syParse() {
+  const c = state.courses.find(x => x.id === $('#syCourse').value);
+  const lines = $('#syText').value.split(/\r?\n/);
+  ui.syRows = lines.map(l => syParseLine(l, c)).filter(Boolean);
+  const skipped = lines.filter(l => l.trim()).length - ui.syRows.length;
+  syDraw();
+  $('#syInfo').textContent = ui.syRows.length ? `Found ${ui.syRows.length} date${ui.syRows.length > 1 ? 's' : ''}${skipped ? `; ${skipped} line${skipped > 1 ? 's' : ''} without a date skipped` : ''}.` : (lines.some(l => l.trim()) ? 'No dates found yet. Try formats like "Sep 12", "9/12" or "2026-09-12".' : '');
+}
+function syDraw() {
+  const types = ['assignment', 'project', 'quiz', 'exam', 'special'];
+  $('#syRows').innerHTML = ui.syRows.length ? `<div class="syrows">${ui.syRows.map((r, i) => `<div class="syrow ${r.on ? '' : 'off'}" data-i="${i}">
+      <input type="checkbox" data-sy="on" ${r.on ? 'checked' : ''} title="Include">
+      <select data-sy="type">${types.map(k => `<option value="${k}" ${k === r.type ? 'selected' : ''}>${TYPES[k].icon} ${k === 'special' ? 'No class / special' : TYPES[k].label}</option>`).join('')}</select>
+      <input type="text" data-sy="title" value="${esc(r.title)}">
+      <input type="date" data-sy="date" value="${r.date}">
+      <input type="time" data-sy="time" value="${r.time}" ${r.type === 'special' ? 'disabled title="All day"' : ''}></div>`).join('')}</div>` : '';
+  const n = ui.syRows.filter(r => r.on).length, b = $('#syAddBtn');
+  b.disabled = !n; b.textContent = n ? `Add ${n} to plan` : 'Add to plan';
+}
+document.addEventListener('change', e => {
+  const k = e.target.dataset?.sy; if (!k) return;
+  const r = ui.syRows[Number(e.target.closest('.syrow').dataset.i)];
+  r[k] = k === 'on' ? e.target.checked : e.target.value;
+  syDraw();
+});
+function syAdd() {
+  const cid = $('#syCourse').value;
+  let n = 0, dup = 0;
+  for (const r of ui.syRows.filter(r => r.on && r.date)) {
+    if (state.tasks.some(t => t.title === r.title && t.due === r.date && t.courseId === cid)) { dup++; continue; }
+    if (r.type === 'special') state.tasks.push({ id: uid(), type: 'special', title: r.title, courseId: cid, due: r.date, dueTime: '00:00', start: '09:00', end: '10:00', allDay: true, thru: '', repeat: [], until: '', hours: 0, notes: 'From syllabus', ov: {}, done: false });
+    else state.tasks.push({ id: uid(), type: r.type, title: r.title, courseId: cid, due: r.date, dueTime: r.time || '23:59', hours: TYPES[r.type].hours || 0, notes: 'From syllabus', done: false });
+    n++;
+  }
+  save(); closeModal();
+  toast(n ? `📋 Added ${n} item${n > 1 ? 's' : ''} from the syllabus${dup ? ` (${dup} already there)` : ''}. Adjust study hours on each one any time.` : 'Those were all already in your plan');
+}
+
+/* ---------- end of term ---------- */
+function endTermModal() {
+  const now = new Date(), season = now.getMonth() >= 7 ? 'Fall' : now.getMonth() >= 4 ? 'Summer' : 'Spring';
+  openModal(`<h2>🎓 End the term</h2>
+    <p class="lead">Wrap up the term in one step. I'll download a backup file first, then move the courses you pick (with their deadlines, events and study history) into a "past terms" archive. Your free-time template, settings and anything not tied to those courses stay.</p>
+    <form onsubmit="return false"><label>Name this term<input type="text" id="etName" value="${season} ${now.getFullYear()}"></label></form>
+    <div class="fld">Courses to archive</div>
+    ${state.courses.map(c => `<label class="chk"><input type="checkbox" data-et="${c.id}" checked><span><b style="color:${c.color}">${esc(c.name)}</b>
+      <small>${state.tasks.filter(t => t.courseId === c.id).length} items${c.termEnd ? ` · term ends ${prettyDate(c.termEnd)}` : ''}</small></span></label>`).join('') || '<div class="empty">No courses.</div>'}
+    <p class="hint">Finished deadlines with no course are archived too. You can restore a past term from ⚙ Settings.</p>
+    <div class="actions"><button class="ghost" data-act="close">Cancel</button><span class="grow"></span><button class="primary" data-act="doEndTerm">⬇ Back up &amp; end term</button></div>`);
+}
+function doEndTerm() {
+  const ids = new Set($$('[data-et]').filter(x => x.checked).map(x => x.dataset.et));
+  const name = $('#etName').value.trim() || 'Past term';
+  actions.export();
+  const tasks = state.tasks.filter(t => ids.has(t.courseId) || (!t.courseId && t.done && isDeadline(t)));
+  const tids = new Set(tasks.map(t => t.id));
+  (state.archive ||= []).push({
+    name, date: todayStr(), courses: state.courses.filter(c => ids.has(c.id)), tasks,
+    log: state.log.filter(l => tids.has(l.taskId)),
+  });
+  state.courses = state.courses.filter(c => !ids.has(c.id));
+  state.tasks = state.tasks.filter(t => !tids.has(t.id));
+  state.log = state.log.filter(l => !tids.has(l.taskId));
+  state.pins = (state.pins || []).filter(p => !tids.has(p.taskId));
+  state.skips = state.skips.filter(k => !tids.has(k.taskId));
+  save(); closeModal();
+  toast(`🎓 ${name} archived: ${ids.size} course${ids.size === 1 ? '' : 's'}, ${tasks.length} item${tasks.length === 1 ? '' : 's'}. Fresh start!`);
+}
+function restoreTerm(i) {
+  const a = state.archive?.[i]; if (!a) return;
+  if (!confirm(`Bring back ${a.name} (${a.courses.length} courses, ${a.tasks.length} items)?`)) return;
+  state.courses.push(...a.courses.filter(c => !state.courses.some(x => x.id === c.id)));
+  state.tasks.push(...a.tasks.filter(t => !state.tasks.some(x => x.id === t.id)));
+  state.log.push(...(a.log || []));
+  state.archive.splice(i, 1);
+  save(); settingsModal(); toast(`${a.name} restored`);
+}
+
 const PALETTE = ['#8b5cf6', '#10d9a8', '#ff8a3d', '#38bdf8', '#f472b6', '#facc15', '#a3e635', '#fb7185', '#2dd4bf', '#c084fc'];
 
 function availModal() {
@@ -1180,53 +1527,90 @@ function timelineBars(ws) {
 }
 
 function settingsModal() {
-  const S = state.settings;
+  const S = state.settings, tab = ui.setTab ||= 'plan';
   const opt = (vals, cur, f) => vals.map(v => `<option value="${v}" ${v === cur ? 'selected' : ''}>${f(v)}</option>`).join('');
   // stored as minute lists; "at start" is 0 minutes, shown as 1 here so it differs from "off"
   const rdv = k => { const a = remDefault(k); return !a.length ? 0 : a[0] === 0 && k !== 'deadline' ? 1 : a[0]; };
-  openModal(`<h2>Settings</h2><p class="lead">Tune how your study sessions are built.</p>
-    <form id="setForm">
+  const sec = (title, body, hint = '') => `<section class="setsec"><h4>${title}</h4>${body}${hint ? `<p class="hint">${hint}</p>` : ''}</section>`;
+  const sel = (label, name, vals, cur, f) => `<label>${label}<select name="${name}">${opt(vals, cur, f)}</select></label>`;
+  const tabs = [['plan', '📚 Study plan'], ['remind', '🔔 Reminders'], ['cal', '🗓 Calendar'], ['balance', '⚖ Balance'], ['data', '💾 Data']];
+  let body = '';
+  if (tab === 'plan') body =
+    sec('Study sessions', `<div class="row3">
+      ${sel('Max session', 'maxSession', [30, 45, 60, 90, 120], S.maxSession, v => dur(v))}
+      ${sel('Break between', 'breakMin', [0, 5, 10, 15, 20], S.breakMin, v => v ? v + ' min' : 'none')}
+      ${sel('Finish early by', 'bufferDays', [0, 1, 2, 3], S.bufferDays, v => v ? `${v} day${v > 1 ? 's' : ''}` : 'no buffer')}</div>`,
+      '"Finish early" aims to wrap up work before the due date, so a surprise doesn\'t sink you. If time runs short, it\'ll still use the last days.')
+    + sec('Long breaks', `<div class="row3">
+      ${sel('Long break after', 'longAfter', [0, 90, 120, 150, 180], S.longAfter ?? 120, v => v ? dur(v) + ' straight' : 'never')}
+      ${sel('Long break length', 'longBreak', [15, 20, 30, 45, 60], S.longBreak ?? 30, v => v + ' min')}</div>`,
+      'After that much back-to-back study, the planner adds a longer break. Tap "Keep going" on the break if you really want to push on.')
+    + sec('Around classes', `<div class="row3">${sel('Gap around classes', 'classBuffer', [0, 5, 10, 15, 30], S.classBuffer, v => v ? v + ' min' : 'none')}</div>`,
+      'Keeps time free before and after each class for walking or grabbing food.');
+  if (tab === 'remind') body =
+    sec('☀ Morning digest', `<div class="row3">${sel('Send it at', 'digestTime', [0, 360, 390, 420, 450, 480, 510, 540, 570, 600], S.digestTime ?? 480, v => v ? fmt(v) : 'off')}</div>`,
+      'One summary each morning: today\'s study, what\'s due in the next 3 days and your goals. On the laptop when Studyscape is open, and on your phone with live sync. With this on, you can turn "Before study sessions" off below.')
+    + sec('Default reminders for new items', `<div class="row3">
+      ${sel('Assignments, projects, quizzes', 'rd-deadline', [0, 60, 180, 720, 1440, 2880, 10080], rdv('deadline'), v => v ? remLabel(v, false) : 'off')}
+      <label>Exams<select name="rd-exam">${['4320,1440', '10080,1440', '2880,1440', '1440', ''].map(v => `<option value="${v}" ${v === remDefault('exam').join(',') ? 'selected' : ''}>${v ? v.split(',').map(m => remLabel(Number(m), false)).join(' + ') : 'off'}</option>`).join('')}</select></label>
+      ${sel('✧ Special dates', 'rd-special', [0, 1, 1440, 2880, 10080], rdv('special'), v => v === 1 ? 'morning of / at start' : v ? remLabel(v, 'allday') : 'off')}</div>
       <div class="row3">
-        <label>Max session<select name="maxSession">${opt([30, 45, 60, 90, 120], S.maxSession, v => dur(v))}</select></label>
-        <label>Break between<select name="breakMin">${opt([0, 5, 10, 15, 20], S.breakMin, v => v ? v + ' min' : 'none')}</select></label>
-        <label>Finish early by<select name="bufferDays">${opt([0, 1, 2, 3], S.bufferDays, v => v ? `${v} day${v > 1 ? 's' : ''}` : 'no buffer')}</select></label>
-      </div>
-      <div class="row3"><label>Gap around classes<select name="classBuffer">${opt([0, 5, 10, 15, 30], S.classBuffer, v => v ? v + ' min' : 'none')}</select></label>
-        <label>Remind before study<select name="remindSessions">${opt([0, 5, 10, 15, 30], S.remindSessions || 0, v => v ? v + ' min' : 'off')}</select></label>
-        <label>Remind before class<select name="remindClasses">${opt([0, 5, 10, 15, 30], S.remindClasses || 0, v => v ? v + ' min' : 'off')}</select></label></div>
-      <div class="fld" style="margin-top:6px">Default reminders (laptop + phone)</div>
-      <div class="row3 row4">
-        <label>Deadlines<select name="rd-deadline">${opt([0, 60, 180, 720, 1440, 2880, 10080], rdv('deadline'), v => v ? remLabel(v, false) : 'off')}</select></label>
-        <label>⚗ Research blocks<select name="rd-research">${opt([0, 1, 5, 10, 15, 30, 60], rdv('research'), v => v === 1 ? 'at start' : v ? remLabel(v, true) : 'off')}</select></label>
-        <label>✦ Misc events<select name="rd-event">${opt([0, 1, 5, 10, 15, 30, 60, 120, 1440], rdv('event'), v => v === 1 ? 'at start' : v ? remLabel(v, true) : 'off')}</select></label>
-        <label>✧ Special dates<select name="rd-special">${opt([0, 1, 1440, 2880, 10080], rdv('special'), v => v === 1 ? 'morning of / at start' : v ? remLabel(v, 'allday') : 'off')}</select></label>
-      </div>
-      <p class="hint" style="margin-top:-4px">Used for new items. You can still change the reminder on each item when you add or edit it.</p>
-      <p class="hint" style="margin-top:-4px">"Gap around classes" keeps time free before and after each class for walking or grabbing food. "Finish early" aims to wrap up work before the due date, so a surprise doesn't sink you. If time runs short, it'll still use the last days.</p>
-    </form>
-    <div class="fld" style="margin-top:18px">Laptop reminders</div>
-    <div class="actions" style="flex-wrap:wrap;margin-top:-6px">
+      ${sel('⚗ Research blocks', 'rd-research', [0, 1, 5, 10, 15, 30, 60], rdv('research'), v => v === 1 ? 'at start' : v ? remLabel(v, true) : 'off')}
+      ${sel('✦ Misc events', 'rd-event', [0, 1, 5, 10, 15, 30, 60, 120, 1440], rdv('event'), v => v === 1 ? 'at start' : v ? remLabel(v, true) : 'off')}</div>
+      <button type="button" class="ghost sm" data-act="resetDeadlineRem">Apply to all upcoming deadlines</button>`,
+      'You can still change the reminder on each item when you add or edit it.')
+    + sec('Study & class alerts', `<div class="row3">
+      ${sel('Before study sessions', 'remindSessions', [0, 5, 10, 15, 30], S.remindSessions || 0, v => v ? v + ' min' : 'off')}
+      ${sel('Before class', 'remindClasses', [0, 5, 10, 15, 30], S.remindClasses || 0, v => v ? v + ' min' : 'off')}</div>`,
+      'Study reminders pause automatically while you\'re in 🏠 Life mode.')
+    + sec('Laptop pop-ups', `<div class="actions" style="flex-wrap:wrap;margin-top:0">
       <span class="hint" id="notifStatus" style="flex:1;min-width:220px">${notifStatusText()}</span>
-      <button class="ghost" data-act="enableNotif">🔔 Allow pop-ups</button>
-      <button class="ghost" data-act="testRemind">Send a test</button>
-    </div>
-    <div class="fld" style="margin-top:18px">Your data</div>
-    <div class="actions" style="flex-wrap:wrap">
-      <button class="ghost" data-act="export">⬇ Export backup</button>
-      <label class="ghost" style="margin:0;cursor:pointer;text-transform:none;letter-spacing:0;font-weight:400;color:var(--text);font-size:14px">⬆ Import backup<input type="file" accept=".json" id="importFile" hidden></label>
-      <button class="ghost" data-act="loadDemo">Load sample data</button>
-      <button class="ghost danger" data-act="wipe">Erase everything</button>
-    </div>
-    <div class="actions" style="margin-top:18px"><span class="grow"></span><button class="primary" data-act="close">Done</button></div>`);
+      <button type="button" class="ghost" data-act="enableNotif">🔔 Allow pop-ups</button>
+      <button type="button" class="ghost" data-act="testRemind">Send a test</button></div>`);
+  if (tab === 'cal') body =
+    sec('Classes', `<div class="row3">${sel('Show on calendar', 'showClasses', [1, 0], S.showClasses ?? 1, v => v ? 'Show' : 'Hide')}</div>`,
+      'Hidden classes still block study time; they just don\'t take up space on the calendar. Class alerts are in 🔔 Reminders.')
+    + sec('Your week', `<div class="actions" style="flex-wrap:wrap;margin-top:0">
+      <button type="button" class="ghost" data-act="avail">🕑 Free time</button>
+      <button type="button" class="ghost" data-act="courses">🎓 Courses & class times</button>
+      <button type="button" class="ghost" data-act="planWeek">🗓 Plan my week</button></div>`,
+      'Tip: click a day\'s header in Week view to make it a day off.')
+    + sec('Phone calendar', `<div class="actions" style="margin-top:0"><button type="button" class="ghost" data-act="phone">📲 Live sync & what goes to your phone</button></div>`);
+  if (tab === 'balance') body =
+    sec('⚖ School vs life', `<div class="row3">
+      ${sel('Waking hours a day', 'wakeHours', [14, 15, 16, 17, 18], S.wakeHours ?? 16, v => v + ' hours')}
+      ${sel('Burnout warning at', 'schoolMax', [7, 8, 9, 10, 11, 12], S.schoolMax ?? 10, v => v + 'h of school a day')}</div>
+      ${balanceHtml(startOfWeek(new Date()))}`,
+      'School = classes, study (done and planned) and research. Life = 🏠 life time, misc events and timed special dates. You get a 🔥 warning when school hits your limit 3 days in a row.')
+    + sec('Right now mode', `<p class="hint" style="margin-top:0">Use the <b>${esc($('#modePill')?.textContent.replace(' ▾', '') || 'mode')}</b> button in the top bar to say what you're doing. <b>🏠 Life stuff</b> for 30 min to the rest of the evening moves study out of the way and pauses study reminders. <b>🌙 Done for today</b> clears the rest of today's study and re-plans it. With nothing chosen it assumes 🎓 School inside your free time and 🏠 Life outside it.</p>`);
+  if (tab === 'data') body =
+    sec('Backups', `<div class="actions" style="flex-wrap:wrap;margin-top:0">
+      <button type="button" class="ghost" data-act="export">⬇ Export backup</button>
+      <label class="ghost" style="margin:0;cursor:pointer;text-transform:none;letter-spacing:0;font-weight:400;color:var(--text);font-size:14px;display:inline-flex">⬆ Import backup<input type="file" accept=".json" id="importFile" hidden></label></div>`,
+      `Last backup: ${state.lastBackup ? prettyDate(ymd(new Date(state.lastBackup))) : 'never'}${sync.opts?.backup && sync.gistId ? ' · online backup on (via 📲 Phone)' : ''}. You'll get a reminder after 30 days without one.`)
+    + sec('Terms', `<div class="actions" style="margin-top:0"><button type="button" class="ghost" data-act="endTerm">🎓 End term…</button></div>
+      ${(state.archive || []).map((a, i) => `<div class="actions" style="margin-top:6px"><span>🗄 <b>${esc(a.name)}</b> <span class="muted sm">${a.courses.length} course${a.courses.length === 1 ? '' : 's'}, ${a.tasks.length} item${a.tasks.length === 1 ? '' : 's'} · ended ${prettyDate(a.date)}</span></span><span class="grow"></span><button type="button" class="ghost sm" data-act="restoreTerm" data-i="${i}">Restore</button></div>`).join('')}`,
+      'Ending a term backs up, then archives the courses you pick. Free time and settings stay.')
+    + sec('Start over', `<div class="actions" style="flex-wrap:wrap;margin-top:0">
+      <button type="button" class="ghost" data-act="loadDemo">Load sample data</button>
+      <button type="button" class="ghost danger" data-act="wipe">Erase everything</button></div>`);
+  openModal(`<h2>Settings</h2>
+    <div class="settabs">${tabs.map(([k, l]) => `<button type="button" data-act="setTab" data-tab="${k}" class="${k === tab ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <form id="setForm" onsubmit="return false">${body}</form>
+    <div class="actions" style="margin-top:14px"><span class="grow"></span><button type="button" class="primary" data-act="close">Done</button></div>`, true);
   $('#setForm').addEventListener('change', e => {
     const n = e.target.name, v = Number(e.target.value);
-    if (n.startsWith('rd-')) {
+    if (!n) return;   // e.g. the backup file picker
+    if (n === 'rd-exam') {
+      state.settings.remindDefaults = { ...state.settings.remindDefaults, exam: e.target.value ? e.target.value.split(',').map(Number) : [] };
+    } else if (n.startsWith('rd-')) {
       const k = n.slice(3);
       state.settings.remindDefaults = { ...state.settings.remindDefaults, [k]: !v ? [] : [v === 1 && k !== 'deadline' ? 0 : v] };
     } else state.settings[n] = v;
     save();
+    if (ui.setTab === 'balance') settingsModal();
   });
-  $('#importFile').addEventListener('change', async e => {
+  $('#importFile')?.addEventListener('change', async e => {
     const f = e.target.files[0]; if (!f) return;
     try {
       const s = JSON.parse(await f.text());
@@ -1257,7 +1641,53 @@ const actions = {
   },
   toggleShowDone: () => { ui.showDone = !ui.showDone; renderDeadlines(); },
   goals: () => goalsModal(weekKey(ui.mode === 'week' ? ui.anchor : new Date())),
-  dismissGoals: () => { (state.goalsDismissed ||= {})[weekKey(new Date())] = true; save(); render(); },
+  dismissGoals: () => { (state.goalsDismissed ||= {})[planWeekKey()] = true; save(); render(); },
+  modeMenu: el => { if (!$('#pop').classList.contains('hidden') && $('#pop .mm-opt')) return hidePop(); showPop(el); },
+  mLabel: el => { $('#mmLabel').value = el.dataset.l; $$('.mm-labels button').forEach(b => b.classList.toggle('on', b === el)); },
+  modeLife: el => startLife(el.dataset.mins, $('#mmLabel').value.trim() || 'Life'),
+  modeOff: () => startLife(0, '', 'off'),
+  modeSchool: () => {
+    const b = activeLife(); hidePop(); ui.schoolPick = Date.now();
+    if (!b) { renderMode(); return toast('🎓 School mode: studying as planned'); }
+    actions.lifeEnd({ dataset: { id: b.id } });
+  },
+  lifeEnd: el => {
+    const b = state.life.find(x => x.id === el.dataset.id); if (!b) return;
+    ui.schoolPick = Date.now();
+    const m = Math.max(nowMin(), toMin(b.start));
+    if (m - toMin(b.start) < 5) state.life = state.life.filter(x => x !== b); else b.end = hm(m);
+    save(); hidePop(); render(); toast('🎓 Back to school. Your plan is filled back in.');
+  },
+  lifeRemove: el => { state.life = state.life.filter(x => x.id !== el.dataset.id); save(); hidePop(); render(); toast('Removed. That time is open for study again.'); },
+  dismissBurnout: () => { (state.burnoutDismissed ||= {})[weekKey(new Date())] = true; save(); render(); },
+  setTab: el => { ui.setTab = el.dataset.tab; settingsModal(); },
+  snoozeBackup: () => { state.backupSnooze = Date.now() + 7 * 864e5; save(); render(); },
+  planWeek: el => planWeekModal(el.dataset.wk || planWeekKey()),
+  pwDayOff: el => {
+    const k = el.dataset.day;
+    state.blocked = state.blocked.includes(k) ? state.blocked.filter(x => x !== k) : [...state.blocked, k];
+    save(); planWeekModal(el.dataset.wk);
+  },
+  pwDone: el => { (state.weekPlanned ||= {})[el.dataset.wk] = true; save(); closeModal(); toast("🗓 Week planned. You've got this!"); },
+  keepGoing: el => {
+    const S = state.settings;
+    if (!confirm(`You'll have been studying for ${dur(S.longAfter)} straight by then. Skip this ${S.longBreak}-minute break and keep going?`)) return;
+    (state.keepGoing ||= []).push(el.dataset.key);
+    state.keepGoing = state.keepGoing.filter(k => k.slice(0, 10) >= ymd(addDays(new Date(), -7)));
+    save(); hidePop(); render(); toast('OK, no long break there. Remember to stretch!');
+  },
+  resetDeadlineRem: () => {
+    let n = 0;
+    for (const t of state.tasks) if (isDeadline(t) && !t.done && dueAbs(t) > nowAbs() && t.remind) { delete t.remind; n++; }
+    save(); toast(n ? `${n} upcoming deadline${n > 1 ? 's' : ''} now use the defaults` : 'All upcoming deadlines already use the defaults');
+  },
+  syllabus: el => syllabusModal(el.dataset.cid),
+  syParse: () => syParse(),
+  syAdd: () => syAdd(),
+  toggleArchived: () => { ui.showArchived = !ui.showArchived; renderDeadlines(); },
+  endTerm: () => endTermModal(),
+  doEndTerm: () => doEndTerm(),
+  restoreTerm: el => restoreTerm(Number(el.dataset.i)),
   toggleGoal: el => {
     const wk = weekKey(new Date()), k = `${el.dataset.gid}|${el.dataset.line}`;
     const g = ((state.goals ||= {})[wk] ||= { text: {}, done: {} });
@@ -1395,6 +1825,7 @@ const actions = {
     save(); availModal(); toast('Copied Monday to Tue–Fri');
   },
   export: () => {
+    state.lastBackup = Date.now(); save(); render();
     const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = `studyscape-backup-${todayStr()}.json`; a.click();
@@ -1635,7 +2066,7 @@ document.addEventListener('click', e => {
   }
   const v = e.target.closest('[data-view]');
   if (v) { ui.mode = v.dataset.view; ui.scrolled = false; render(); return; }
-  const blk = e.target.closest('[data-sid],[data-log],[data-cls],[data-occ]');
+  const blk = e.target.closest('[data-sid],[data-log],[data-cls],[data-occ],[data-life]');
   if (blk && !inPop) { showPop(blk); return; }
   const tk = e.target.closest('[data-task]');
   if (tk && !inPop) { taskModal(tk.dataset.task); return; }
@@ -1775,12 +2206,16 @@ function tick() {
      browser allows) while Studyscape is open
    - iPhone: export an .ics file with alarms → Apple Calendar
    ========================================================= */
+// which default a type uses: exams get their own (two reminders), other hand-ins share "deadline"
+const remKey = type => isTimed(type) ? type : type === 'exam' ? 'exam' : 'deadline';
 function remDefault(k) {
-  return state.settings.remindDefaults?.[k] ?? (k === 'special' ? [0] : []);
+  const d = state.settings.remindDefaults || {};
+  if (k === 'exam') return d.exam ?? [4320, 1440];
+  return d[k] ?? (k === 'special' ? [0] : []);
 }
 function remindOf(t) {
   if (Array.isArray(t.remind)) return t.remind;
-  return remDefault(isTimed(t.type) ? t.type : 'deadline');
+  return remDefault(remKey(t.type));
 }
 function remLabel(m, timed) {
   if (timed === 'allday') return m === 0 ? 'Morning of (9 AM)' : m === 10080 ? '1 week before' : `${m / 1440} day${m > 1440 ? 's' : ''} before`;
@@ -1827,8 +2262,35 @@ function remindersBetween(from, to) {
   return out.sort((a, b) => a.at - b.at);
 }
 
+function digestLines(key) {
+  const dn = dayNum(key), ses = plan.sessions.filter(x => x.date === key);
+  const studyMin = ses.reduce((a, x) => a + x.end - x.start, 0);
+  const cls = meetingsOn(key), occ = occurrencesOn(key).filter(o => o.t.type !== 'research'), res = occurrencesOn(key).filter(o => o.t.type === 'research');
+  const due = state.tasks.filter(t => isDeadline(t) && !t.done && dayNum(t.due) >= dn && dayNum(t.due) <= dn + 3).sort((a, b) => dueAbs(a) - dueAbs(b));
+  const wk = weekKey(parse(key));
+  const goals = goalTargets().flatMap(g => goalLines(wk, g.id).filter(l => !goalDone(wk, g.id, l)));
+  const sp = specialsOn(key).filter(o => o.allDay);
+  const ld = loadOf(key);
+  const dayWord = k => dayNum(k) === dn ? 'today' : dayNum(k) === dn + 1 ? 'tomorrow' : DOW[parse(k).getDay()];
+  return [
+    ...sp.map(o => `✧ ${o.t.title}`),
+    ses.length ? `📚 ${ses.length} study session${ses.length > 1 ? 's' : ''} (${dur(studyMin)}), first at ${fmt(ses[0].start)}` : '📚 No study planned',
+    cls.length ? `🎓 ${cls.length} class${cls.length > 1 ? 'es' : ''}, first at ${fmt(cls.sort((a, b) => a.start - b.start)[0].start)}` : null,
+    ...occ.map(o => `✦ ${o.t.title} at ${fmt(o.start)}`),
+    res.length ? `⚗ Research ${res.map(o => `${fmt(o.start)} – ${fmt(o.end)}`).join(', ')}` : null,
+    due.length ? `⏳ Due: ${due.slice(0, 4).map(t => `${t.title} (${dayWord(t.due)} ${fmt(toMin(t.dueTime))})`).join(', ')}${due.length > 4 ? ` +${due.length - 4} more` : ''}` : '⏳ Nothing due in the next 3 days',
+    goals.length ? `🎯 Goals left: ${goals.slice(0, 3).join(', ')}${goals.length > 3 ? ` +${goals.length - 3} more` : ''}` : null,
+    `${ld.lvl === 'heavy' ? '🔥' : ld.lvl === 'light' ? '🌿' : '⚖'} ${LOAD_WORD[ld.lvl]} day`,
+  ].filter(Boolean);
+}
+
 function checkReminders() {
   const now = nowAbs();
+  // morning digest (catches up any time before 10 PM if the laptop was asleep at digest time)
+  const dt = state.settings.digestTime, dkey = todayStr(), dk = 'g|' + dkey;
+  if (dt && now >= dayNum(dkey) * 1440 + dt && now < dayNum(dkey) * 1440 + 1320 && !remState.fired[dk]) {
+    fireReminder({ key: dk, at: now, startAbs: now, digest: true, title: `☀ ${DOW_LONG[new Date().getDay()]}'s plan`, sub: digestLines(dkey).join('\n'), color: '#facc15' });
+  }
   const from = Math.max(remState.last ?? now - 1, now - 15);   // catch up on ones missed while asleep (≤15 min)
   for (const r of remindersBetween(from, now)) fireReminder(r);
   remState.last = now;
@@ -1850,8 +2312,8 @@ function fireReminder(r) {
   // in-page card
   const box = $('#reminders');
   const card = document.createElement('div');
-  card.className = 'remcard'; card.style.setProperty('--c', r.color || '#22d3ee');
-  card.innerHTML = `<div class="rh">⏰ ${esc(when)}</div><b>${esc(r.title)}</b><span>${esc(r.sub)}</span>
+  card.className = 'remcard' + (r.digest ? ' digest' : ''); card.style.setProperty('--c', r.color || '#22d3ee');
+  card.innerHTML = `<div class="rh">${r.digest ? '☀ Morning digest' : `⏰ ${esc(when)}`}</div><b>${esc(r.title)}</b><span>${esc(r.sub)}</span>
     <div class="ra"><button class="ghost sm" data-rem="snooze">Snooze 5 min</button><button class="primary sm" data-rem="ok">Got it</button></div>`;
   card.addEventListener('click', e => {
     const b = e.target.closest('[data-rem]'); if (!b) return;
@@ -2009,6 +2471,16 @@ function exportItems(opts) {
     }
     push(g, uid, lines);
   }
+  if (opts.digest && state.settings.digestTime) {
+    // a short "today's plan" event each morning, with the summary in its notes (as of the last sync)
+    const dt = state.settings.digestTime;
+    for (let i = 0; i < 14; i++) {
+      const key = ymd(addDays(new Date(), i)), u = `digest-${key}@studyscape`;
+      if (dayNum(key) * 1440 + dt + 15 <= nowAbs()) continue;
+      const lines = digestLines(key);
+      push('digest', u, vevent({ uid: u, date: key, start: dt, end: dt + 15, title: `☀ Today: ${lines.find(l => l.startsWith('📚')).slice(3)}`, desc: lines.join('\n'), remind: [0] }));
+    }
+  }
   if (opts.sessions) {
     const limit = ymd(addDays(new Date(), 14));
     for (const s of plan.sessions) {
@@ -2040,7 +2512,7 @@ function phoneModal() {
 
 function fileExportModal(tabs) {
   const o = ui.exportOpts ||= { deadlines: true, research: true, events: true, special: true, sessions: false, classes: false, onlyNew: true };
-  const all = exportItems({ deadlines: 1, research: 1, events: 1, special: 1, sessions: 1, classes: 1 });
+  const all = exportItems({ deadlines: 1, research: 1, events: 1, special: 1, sessions: 1, classes: 1, digest: 1 });
   const n = g => all.filter(i => i.group === g).length;
   const chosen = exportItems(o), fresh = chosen.filter(i => state.exported?.[i.uid] !== i.hash);
   const cb = (k, label, hint) => `<label class="chk"><input type="checkbox" data-xo="${k}" ${o[k] ? 'checked' : ''}><span><b>${label}</b> <em>(${n(k)})</em>${hint ? `<small>${hint}</small>` : ''}</span></label>`;
@@ -2091,6 +2563,7 @@ sync.opts ||= { deadlines: true, research: true, events: true, sessions: true, c
 if ('timed' in sync.opts) { sync.opts.research ??= sync.opts.timed; sync.opts.events ??= sync.opts.timed; delete sync.opts.timed; }
 sync.opts.popup ??= true;
 sync.opts.special ??= true;
+sync.opts.digest ??= true;
 const saveSync = () => localStorage.setItem(SYNC_KEY, JSON.stringify(sync));
 const SYNC_FILE = 'studyscape.ics', BACKUP_FILE = 'studyscape-backup.json';
 const syncUrl = () => sync.owner && sync.gistId ? `https://gist.githubusercontent.com/${sync.owner}/${sync.gistId}/raw/${SYNC_FILE}` : '';
@@ -2215,7 +2688,7 @@ function liveSyncModal(tabs) {
   tabs ||= `<div class="seg" style="margin-bottom:16px"><button data-act="phoneTab" data-tab="live" class="on">🔄 Live sync (auto-updates)</button><button data-act="phoneTab" data-tab="file">⬇ One-time file</button></div>`;
   const sc = $('#modal').classList.contains('hidden') ? 0 : $('#modalCard').scrollTop;
   const o = sync.opts;
-  const all = exportItems({ deadlines: 1, research: 1, events: 1, special: 1, sessions: 1, classes: 1 });
+  const all = exportItems({ deadlines: 1, research: 1, events: 1, special: 1, sessions: 1, classes: 1, digest: 1 });
   const n = g => all.filter(i => i.group === g).length;
   const cb = (k, label, hint, count = true) => `<label class="chk"><input type="checkbox" data-so="${k}" ${o[k] ? 'checked' : ''}><span><b>${label}</b>${count ? ` <em>(${n(k)})</em>` : ''}${hint ? `<small>${hint}</small>` : ''}</span></label>`;
   const what = `<div class="fld" style="margin-top:14px">What your phone gets</div>
@@ -2224,6 +2697,7 @@ function liveSyncModal(tabs) {
     ${cb('events', '✦ Misc events', 'Repeating ones repeat on your phone too')}
     ${cb('special', '✧ Special dates', 'All-day ones show at the top of the day on your phone too')}
     ${cb('sessions', 'Planned study sessions (next 2 weeks)', 'Safe to include here: when your plan shifts, your phone just updates')}
+    ${cb('digest', '☀ Morning digest', state.settings.digestTime ? `A short event at ${fmt(state.settings.digestTime)} each day with a summary of the day, as of the last sync` : 'Turn it on in ⚙ Settings first')}
     ${cb('classes', 'Class times', 'Untick if your classes are already in your phone calendar')}
     ${cb('popup', '💬 Show a popup each time my phone is updated', 'Lists what was added, changed or removed', false)}
     ${cb('backup', '☁ Also keep an online backup of all my planner data', 'Saves a full copy next to the calendar file, so a wiped browser can be restored. Anyone with the private link could read it.', false)}`;
