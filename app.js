@@ -42,6 +42,9 @@ const dayNum = s => Math.round((parse(s) - EPOCH) / 864e5);
 const fromDayNum = n => addDays(EPOCH, n);
 const toMin = t => { const [h, m] = String(t || '0:0').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
 const hm = m => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+// "until midnight" is stored as 24:00 (so it counts as the end of the day); time boxes show it as 12:00 AM
+const tv = v => v === '24:00' ? '00:00' : v;
+const endOf = (start, end) => end === '00:00' && start !== '00:00' ? '24:00' : end;
 const uid = () => Math.random().toString(36).slice(2, 10);
 const todayStr = () => ymd(new Date());
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -142,11 +145,18 @@ function blank() {
   return { ...s, demo: false, courses: [], tasks: [], log: [], skips: [], blocked: [], pins: [], life: [], goals: {}, goalsDismissed: {}, exported: {} };
 }
 
+// bring saved data (or an imported backup) up to date with everything newer versions expect
+function migrate(s) {
+  const b = blank();
+  const st = { ...b, ...s, settings: { ...b.settings, ...(s.settings || {}), remindDefaults: { ...b.settings.remindDefaults, ...(s.settings?.remindDefaults || {}) } } };
+  st.courses = st.courses || []; st.tasks = st.tasks || []; st.log = st.log || []; st.pins = st.pins || []; st.skips = st.skips || []; st.blocked = st.blocked || [];
+  return st;
+}
 function load() {
   try {
     const s = JSON.parse(localStorage.getItem(STORE));
     if (s && s.availability) {
-      const st = { ...blank(), ...s, settings: { ...blank().settings, ...(s.settings || {}) } };
+      const st = migrate(s);
       st.courses.forEach(c => { c.meetings ||= []; });
       st.created ||= Date.now();
       st.life = (st.life || []).filter(b => b.date >= ymd(addDays(new Date(), -90)));
@@ -348,7 +358,8 @@ function schedule() {
   // sessions you dragged somewhere are "pinned": kept exactly where you put them
   const pins = (state.pins || []).filter(p => {
     const t = task(p.taskId);
-    return t && !t.done && isDeadline(t) && dayNum(p.date) * 1440 + toMin(p.end) > now;
+    return t && !t.done && isDeadline(t) && dayNum(p.date) * 1440 + toMin(p.end) > now
+      && dayNum(p.date) * 1440 + toMin(p.end) <= dueAbs(t);   // study placed after it's due/after the test doesn't count
   });
   const pinnedMin = {};
   for (const p of pins) pinnedMin[p.taskId] = (pinnedMin[p.taskId] || 0) + toMin(p.end) - toMin(p.start);
@@ -1108,7 +1119,7 @@ function showPop(target) {
       ${t.notes ? `<p style="margin-top:8px">📝 ${esc(t.notes)}</p>` : ''}
       ${popGoals(o.date, t.type === 'research' ? [t.id, t.courseId] : [])}
       <div class="occedit" id="occEdit">
-        <div class="workrow"><input type="time" id="oeStart" value="${o.start}"><span class="unit">to</span><input type="time" id="oeEnd" value="${o.end}"></div>
+        <div class="workrow"><input type="time" id="oeStart" value="${o.start}"><span class="unit">to</span><input type="time" id="oeEnd" value="${tv(o.end)}"></div>
         <div class="pa" style="margin-top:8px"><button class="primary sm" data-act="occTimeSave" data-occ="${t.id}|${nat}" data-scope="day">${rep || span || isFlex(t) ? 'Just this day' : 'Save'}</button>
           ${rep || span || isFlex(t) ? `<button class="ghost sm" data-act="occTimeSave" data-occ="${t.id}|${nat}" data-scope="future">${futureLabel(t, nat)}</button>` : ''}</div>
       </div>
@@ -1133,7 +1144,7 @@ function showPop(target) {
       <p class="muted">${isTest(t.type) ? `${testWhen(t)} · ${dur(left)} of study left` : `Due ${prettyDate(t.due)} at ${fmt(toMin(t.dueTime))} · ${dur(left)} of work left`}</p>
       ${t.notes ? `<p style="margin-top:8px">📝 ${esc(t.notes)}</p>` : ''}
       ${popGoals(s.date, [t.courseId])}
-      <div class="occedit"><div class="workrow"><input type="time" id="seStart" value="${hm(s.start)}"><span class="unit">to</span><input type="time" id="seEnd" value="${hm(s.end)}">
+      <div class="occedit"><div class="workrow"><input type="time" id="seStart" value="${hm(s.start)}"><span class="unit">to</span><input type="time" id="seEnd" value="${tv(hm(s.end))}">
         <button class="ghost sm" data-act="sesTimeSave" data-id="${s.id}">Set time</button></div></div>
       ${pushHtml('sid', s.id, s.date, s.start, s.end)}
       <div class="pa"><button class="primary" data-act="doneS" data-id="${s.id}">✓ Done</button>
@@ -1215,12 +1226,12 @@ function taskModal(id, preset) {
         <label><span id="dateLbl">Due date</span><input type="date" name="due" required value="${t.due}"></label>
         <label class="dlOnly"><span id="dueTimeLbl">Due time</span><input type="time" name="dueTime" value="${t.dueTime || '23:59'}"></label>
         <label class="tmOnly fixedTime">Start<input type="time" name="start" value="${t.start || '14:00'}"></label>
-        <label class="tmOnly fixedTime">End<input type="time" name="end" value="${t.end || '16:00'}"></label>
+        <label class="tmOnly fixedTime">End<input type="time" name="end" value="${tv(t.end || '16:00')}"></label>
       </div>
       <div class="fld resOnly">Timing
         <div class="seg" id="timingSeg" style="align-self:flex-start"><button type="button" data-timing="flex">✨ Find time for me</button><button type="button" data-timing="fixed">Fixed time</button></div>
         <div class="workrow flexOnly" style="margin-top:8px"><input type="number" name="flexHours" min="0.25" max="12" step="0.25" value="${(t.mins || 120) / 60}">
-          <span class="unit">hours each day, somewhere between</span><input type="time" name="winStart" value="${t.winStart || '08:00'}"><span class="unit">and</span><input type="time" name="winEnd" value="${t.winEnd || '22:00'}"></div>
+          <span class="unit">hours each day, somewhere between</span><input type="time" name="winStart" value="${t.winStart || '08:00'}"><span class="unit">and</span><input type="time" name="winEnd" value="${tv(t.winEnd || '22:00')}"></div>
         <span class="hint flexOnly">On the days you pick below, I'll slot it into your free time so it never overlaps classes, events, other research or sessions you've placed. If your free time is full that day, I'll use any open gap in that range. Study sessions then plan around it.</span></div>
       <div class="fld spOnly">When
         <div class="workrow"><div class="seg" id="spSeg"><button type="button" data-sp="allday">☀ All day (reminder for the day)</button><button type="button" data-sp="timed">🕑 Set a time</button></div>
@@ -1524,7 +1535,7 @@ function availModal() {
     return `<div class="avrow" data-dow="${d}"><div class="dn">${DOW[d]}</div><div>
       <div class="tl">${timelineBars(ws)}${classBars(d)}</div>
       <div class="wins">${ws.map((w, i) => `<div class="win"><input type="time" value="${w.start}" data-i="${i}" data-k="start"><span class="muted">–</span>
-        <input type="time" value="${w.end}" data-i="${i}" data-k="end"><button data-act="delWin" data-dow="${d}" data-i="${i}" title="Remove">✕</button></div>`).join('')}
+        <input type="time" value="${tv(w.end)}" data-i="${i}" data-k="end"><button data-act="delWin" data-dow="${d}" data-i="${i}" title="Remove">✕</button></div>`).join('')}
         <button class="ghost sm" data-act="addWin" data-dow="${d}">+ add time</button>
         <span class="avtotal">${hrs(ws.reduce((a, w) => a + Math.max(0, toMin(w.end) - toMin(w.start)), 0))}</span></div></div></div>`;
   }).join('');
@@ -1638,7 +1649,7 @@ function settingsModal() {
     try {
       const s = JSON.parse(await f.text());
       if (!s.availability || !Array.isArray(s.tasks)) throw new Error();
-      state = { ...blank(), ...s }; save(); closeModal(); toast('Backup restored');
+      state = migrate(s); state.missed = []; ui.ciLater = null; save(); closeModal(); render(); toast('Backup restored');
     } catch { toast('That file doesn\'t look like a Studyscape backup'); }
   });
 }
@@ -1727,14 +1738,14 @@ const actions = {
   },
   sesTimeSave: el => {
     const s = findSession(el.dataset.id); if (!s) return;
-    const st = toMin($('#seStart').value), en = toMin($('#seEnd').value);
+    const st = toMin($('#seStart').value), en = toMin(endOf($('#seStart').value, $('#seEnd').value));
     if (!(en > st)) return toast('The end time needs to be after the start time');
     hidePop(); placeSession(s, { date: s.date, start: hm(st), end: hm(en) });
   },
   occTimeEdit: () => { $('#occEdit')?.classList.toggle('hidden'); $('#oeStart')?.focus(); },
   occTimeSave: el => {
     const [tid, nat] = el.dataset.occ.split('|'), t = task(tid); if (!t) return;
-    const st = toMin($('#oeStart').value), en = toMin($('#oeEnd').value);
+    const st = toMin($('#oeStart').value), en = toMin(endOf($('#oeStart').value, $('#oeEnd').value));
     if (!(en > st)) return toast('The end time needs to be after the start time');
     const ov = t.ov?.[nat];
     const when = { date: ov && !ov.skip ? ov.date : nat, start: hm(st), end: hm(en) };
@@ -1771,6 +1782,9 @@ const actions = {
   pushGo: el => {
     const w = pushTarget(el); if (!w) return;
     const pp = el.closest('.pushpick'), ref = pp.dataset.ref;
+    const why = pushProblem(pp.dataset.kind, ref, w.date, toMin(w.start), toMin(w.end) - toMin(w.start));
+    if (why === 'already on then') return toast("It's already on then. Pick another time.");
+    if (why) return toast(why.startsWith('after') ? `That's ${why}. Study has to come before it.` : `That's ${why}. Pick an earlier time.`);
     const when = { date: w.date, start: w.start, end: w.end };
     hidePop(); ui.pushOpen = null;
     if (pp.dataset.kind === 'occ') {
@@ -1780,9 +1794,14 @@ const actions = {
     } else {
       const s = findSession(ref); if (!s) return render();
       const t = task(s.taskId);
-      placeSession(s, when);
-      toast(`⏩ ${t.title} pushed to ${w.label}. Everything else plans around it.`);
+      if (placeSession(s, when)) toast(`⏩ ${t.title} pushed to ${w.label}. Everything else plans around it.`);
     }
+  },
+  missedOk: () => { state.missed = []; save(); renderCheckin(); toast('Okay. Your plan already accounts for them.'); },
+  missedDid: () => {
+    let m = 0;
+    for (const b of state.missed || []) { if (!task(b.taskId)) continue; state.log.push({ id: uid(), ...b }); m += toMin(b.end) - toMin(b.start); }
+    state.missed = []; save(); render(); toast(`✓ Logged ${dur(m)} of study`);
   },
   ciDone: el => {
     const p = pinById(el.dataset.pin); if (!p) return render();
@@ -1898,7 +1917,7 @@ const actions = {
     const d = el.dataset.dow, ws = (state.availability[d] ||= []);
     const last = ws[ws.length - 1];
     const s = last ? Math.min(toMin(last.end) + 60, 22 * 60) : 18 * 60;
-    ws.push({ start: hm(s), end: hm(Math.min(s + 120, 23 * 60 + 59)) });
+    ws.push({ start: hm(s), end: hm(Math.min(s + 120, 1440)) });
     save(); availModal();
   },
   delWin: el => { state.availability[el.dataset.dow].splice(Number(el.dataset.i), 1); save(); availModal(); },
@@ -2019,8 +2038,14 @@ function commitDrag(d) {
 /* Pin a study session at a time. If it touches or overlaps another session for the same item that day,
    they become one continuous block. */
 function placeSession(s, when) {
-  const st = toMin(when.start), en = toMin(when.end);
-  if (dayNum(when.date) * 1440 + en <= nowAbs()) { render(); return toast('That time has already passed. Use ✓ Done if you did it.'); }
+  const st = toMin(when.start), en = toMin(when.end), tk = task(s.taskId);
+  if (dayNum(when.date) * 1440 + en <= nowAbs()) { render(); toast('That time has already passed. Use ✓ Done if you did it.'); return false; }
+  if (tk && dayNum(when.date) * 1440 + en > dueAbs(tk)) {
+    render();
+    toast(isTest(tk.type) ? `That's after the ${TYPES[tk.type].label.toLowerCase()} (${prettyDate(tk.due)} ${fmt(toMin(tk.dueTime))}). Study has to come before it.`
+      : `That's past when ${tk.title} is due (${prettyDate(tk.due)} ${fmt(toMin(tk.dueTime))}).`);
+    return false;
+  }
   state.pins ||= [];
   let pin = s.pinned ? state.pins.find(p => p.id === s.pinId) : null;
   if (pin) Object.assign(pin, when); else state.pins.push(pin = { id: uid(), taskId: s.taskId, ...when });
@@ -2040,6 +2065,7 @@ function placeSession(s, when) {
   Object.assign(pin, { start: hm(lo), end: hm(hi) });
   save(); render();
   toast(merged ? `📌 Joined into one ${dur(hi - lo)} block, ${fmt(lo)} – ${fmt(hi)}` : `📌 Moved to ${prettyDate(when.date)} ${fmt(st)}. Your other sessions plan around it.`);
+  return true;
 }
 
 /* Exams and quizzes are markers you study toward. They're never "finished" by hand: once the test time
@@ -2063,14 +2089,28 @@ const PUSH_MINS = [15, 30, 60, 120, 180];
 function pushBase(date, st) {
   return date === todayStr() && st < nowMin() ? Math.ceil(nowMin() / 5) * 5 : st;
 }
+// why a push target won't work ('' = fine)
+function pushProblem(kind, ref, date, st, len) {
+  if (st + len > 1440) return 'past midnight';
+  if (kind === 'sid') {
+    const x = findSession(ref), t = x && task(x.taskId);
+    if (t && dayNum(date) * 1440 + st + len > dueAbs(t)) return isTest(t.type) ? `after the ${TYPES[t.type].label.toLowerCase()}` : 'past due';
+  } else {
+    const [tid, nat] = ref.split('|'), t = task(tid);
+    if (t && occurrencesOn(date).some(o => o.t === t && o.nat !== nat && o.start < st + len && st < o.end)) return 'already on then';
+  }
+  return '';
+}
 function pushHtml(kind, ref, date, st, en) {
-  const base = pushBase(date, st), open = ui.pushOpen === ref;
-  const fits = m => base + m + (en - st) <= 1440;
+  const base = pushBase(date, st), open = ui.pushOpen === ref, len = en - st, tmr = ymd(addDays(parse(date), 1));
+  const chip = (by, label, at, d, primary) => {
+    const why = pushProblem(kind, ref, d, at, len);
+    return `<button class="${primary && !why ? 'primary' : 'ghost'} sm" data-act="pushGo" data-by="${by}" ${why ? `disabled title="Can't: ${why}"` : ''}>${label}<small>${why || fmt(at)}</small></button>`;
+  };
   return `<div class="pushpick ${open ? '' : 'hidden'}" data-kind="${kind}" data-ref="${ref}" data-date="${date}" data-st="${st}" data-en="${en}">
     <div class="pp-h">⏩ Push it later by</div>
-    <div class="pp-chips">${PUSH_MINS.map(m => `<button class="${m === 60 ? 'primary' : 'ghost'} sm" data-act="pushGo" data-by="${m}" ${fits(m) ? '' : 'disabled'}>
-      ${dur(m)}<small>${fits(m) ? fmt(base + m) : 'past midnight'}</small></button>`).join('')}
-      <button class="ghost sm" data-act="pushGo" data-by="tomorrow">Tomorrow<small>${fmt(st)}</small></button></div>
+    <div class="pp-chips">${PUSH_MINS.map(m => chip(m, dur(m), base + m, date, m === 60)).join('')}
+      ${chip('tomorrow', 'Tomorrow', st, tmr)}</div>
     <div class="workrow pp-at"><span class="unit">or at</span><input type="time" id="pushAt" value="${hm(Math.min(base + 60, 1440 - (en - st)))}"><button class="ghost sm" data-act="pushGo" data-by="at">Push</button></div>
   </div>`;
 }
@@ -2100,6 +2140,7 @@ function lockStartedBlocks() {
   const n0 = state.pins.length;
   state.pins = state.pins.filter(p => dayNum(p.date) * 1440 + toMin(p.end) > now - 2880);
   if (state.pins.length !== n0) changed = true;
+  const found = [];
   for (const b of snap?.list || []) {
     const a = dayNum(b.date) * 1440 + b.start, e = dayNum(b.date) * 1440 + b.end;
     if (!(snap.at <= a && a <= now && e > now - 2880)) continue;
@@ -2107,9 +2148,20 @@ function lockStartedBlocks() {
     if (!t || t.done || !isDeadline(t) || state.blocked.includes(b.date)) continue;
     const hit = r => r.date === b.date && toMin(r.start) < b.end && b.start < toMin(r.end);
     if ([...state.log, ...state.skips, ...state.pins, ...(state.life || [])].some(hit)) continue;
-    state.pins.push({ id: uid(), taskId: b.taskId, date: b.date, start: hm(b.start), end: hm(b.end), auto: true });
-    changed = true;
+    found.push({ ...b, ended: e <= now });
   }
+  // several blocks came and went while the laptop was closed: one summary instead of a pile of check-ins
+  const gone = found.filter(b => b.ended);
+  if (gone.length >= 2) {
+    state.missed ||= [];
+    for (const b of gone) if (!state.missed.some(m => m.taskId === b.taskId && m.date === b.date && m.start === hm(b.start)))
+      state.missed.push({ taskId: b.taskId, date: b.date, start: hm(b.start), end: hm(b.end) });
+  }
+  for (const b of found) {
+    if (b.ended && gone.length >= 2) continue;
+    state.pins.push({ id: uid(), taskId: b.taskId, date: b.date, start: hm(b.start), end: hm(b.end), auto: true });
+  }
+  if (found.length) changed = true;
   return changed;
 }
 // remember what was planned, so a block that starts while the laptop sleeps is still caught
@@ -2166,9 +2218,25 @@ function checkinHtml(p, n = 1) {
       </div></div>` : ''}
     <div class="ci-f"><button class="link" data-act="ciLater">Ask me later</button></div>`;
 }
+function missedHtml() {
+  const ms = state.missed.filter(m => task(m.taskId)), mins = ms.reduce((a, m) => a + toMin(m.end) - toMin(m.start), 0);
+  return `<div class="ci-h"><span>⏱ While you were away</span></div>
+    <b class="ci-t">${ms.length} study blocks passed (${dur(mins)})</b>
+    <span class="ci-s">${ms.slice(0, 3).map(m => `${esc(task(m.taskId).title)} · ${m.date === todayStr() ? 'today' : prettyDate(m.date)} ${fmt(toMin(m.start))}`).join('<br>')}${ms.length > 3 ? `<br>+${ms.length - 3} more` : ''}</span>
+    <div class="ci-q">They've already been moved into your upcoming free time.</div>
+    <div class="ci-a"><button class="primary" data-act="missedOk">👍 Got it</button>
+      <button class="ghost" data-act="missedDid">I actually did them (log the time)</button></div>`;
+}
 function renderCheckin() {
   let el = $('#checkin');
   if (!el) { el = document.createElement('div'); el.id = 'checkin'; document.body.appendChild(el); }
+  state.missed = (state.missed || []).filter(m => { const t = task(m.taskId); return t && !t.done; });
+  if (state.missed.length) {
+    if (el.dataset.key === 'missed' && el.classList.contains('show')) return;
+    el.dataset.key = 'missed'; el.className = 'show'; el.style.setProperty('--c', '#818cf8');
+    el.innerHTML = missedHtml();
+    return;
+  }
   const list = pendingCheckins().filter(p => !ui.ciLater?.has(p.id));
   if (!list.length) { el.className = ''; el.innerHTML = ''; return; }
   const p = list[0], t = task(p.taskId);
@@ -2324,6 +2392,8 @@ document.addEventListener('submit', e => {
   if (e.target.id !== 'taskForm') return;
   e.preventDefault();
   const f = e.target, data = Object.fromEntries(new FormData(f));
+  if (data.end) data.end = endOf(data.start, data.end);
+  if (data.winEnd) data.winEnd = endOf(data.winStart, data.winEnd);
   const type = data.type || 'assignment';
   let rec;
   const flex = type === 'research' && $('#timingSeg [data-timing=flex]')?.classList.contains('on');
@@ -2397,7 +2467,8 @@ document.addEventListener('change', e => {
   if (row && e.target.type === 'time') {
     const d = row.dataset.dow, w = state.availability[d][Number(e.target.dataset.i)];
     if (!w || !e.target.value) return;
-    w[e.target.dataset.k] = e.target.value; save();
+    w[e.target.dataset.k] = e.target.value;
+    w.end = endOf(w.start, w.end); save();
     const ws = state.availability[d];
     $('.tl', row).innerHTML = timelineBars(ws);
     $('.avtotal', row).textContent = hrs(ws.reduce((a, w) => a + Math.max(0, toMin(w.end) - toMin(w.start)), 0));
@@ -2541,7 +2612,7 @@ function checkReminders() {
   // a study block just ended: ask how it went
   for (const p of pendingCheckins()) {
     const k = 'ci|' + p.id, endAbs = dayNum(p.date) * 1440 + toMin(p.end);
-    if (remState.fired[k] || now - endAbs > 30) continue;
+    if (remState.fired[k] || now - endAbs > 30 || !claimFire(k)) continue;
     remState.fired[k] = now; saveRem();
     const t = task(p.taskId);
     if ('Notification' in window && Notification.permission === 'granted') {
@@ -2570,6 +2641,7 @@ function whenText(startAbs) {
 
 let titleFlash = null;
 function fireReminder(r) {
+  if (!claimFire(r.key)) return;
   remState.fired[r.key] = r.at; saveRem();
   const when = whenText(r.startAbs);
   // in-page card
@@ -2880,19 +2952,17 @@ async function pushSync(force) {
   const { items } = syncPayload();
   if (!navigator.onLine) {
     sync.lastError = "You're offline. Will sync when you're back online."; saveSync(); syncBadge();
-    syncPop('err', 'Saved on this laptop', "You're offline, so your phone will get it once you're back online.");
+    syncPop('err', 'Offline · phone syncs when you reconnect');
     return;
   }
   syncing = true; syncBadge();
-  syncPop('busy', 'Sending to your phone…', changeSummary(items));
   try {
     await gh(`/gists/${sync.gistId}`, 'PATCH', { files });
-    const summary = changeSummary(items);
     sync.lastHash = hash; sync.lastSync = Date.now(); sync.lastError = null; sync.lastItems = snapItems(items);
-    syncPop('ok', '✓ Sent to your phone', summary + '<small>Your iPhone picks it up next time it checks the calendar.</small>');
+    syncPop('ok', '✓ Synced with phone');
   } catch (e) {
     sync.lastError = e.message;
-    syncPop('err', "⚠ Couldn't update your phone", esc(e.message) + '<small>Your change is safe on this laptop.</small>');
+    syncPop('err', "⚠ Phone sync failed · tap for details");
     if (e.gone) { sync.gistId = null; }
     if (e.retry) { clearTimeout(retryTimer); retryTimer = setTimeout(() => pushSync(), 2 * 60_000); }
   } finally {
@@ -2930,10 +3000,10 @@ function syncPop(kind, title, body = '') {
   if (sync.opts.popup === false) return;
   let el = $('#syncPop');
   if (!el) { el = document.createElement('div'); el.id = 'syncPop'; el.title = 'Open phone sync'; document.body.appendChild(el); el.addEventListener('click', e => { if (e.target.closest('.sp-x')) { el.classList.remove('show'); return; } el.classList.remove('show'); ui.phoneTab = 'live'; phoneModal(); }); }
-  el.className = `syncpop ${kind} show`;
-  el.innerHTML = `<button class="sp-x" title="Dismiss">×</button><div class="sp-h"><span class="sp-ic">📲</span><b>${title}</b></div>${body ? `<div class="sp-b">${body}</div>` : ''}`;
+  el.className = `syncpop mini ${kind} show`;
+  el.innerHTML = `<span class="sp-ic">📲</span><b>${title}</b>`;
   clearTimeout(syncPopTimer);
-  if (kind !== 'busy') syncPopTimer = setTimeout(() => el.classList.remove('show'), kind === 'err' ? 9000 : 5500);
+  syncPopTimer = setTimeout(() => el.classList.remove('show'), kind === 'err' ? 7000 : 2500);
 }
 
 function syncBadge(pending) {
@@ -2962,7 +3032,7 @@ function liveSyncModal(tabs) {
     ${cb('sessions', 'Planned study sessions (next 2 weeks)', 'Safe to include here: when your plan shifts, your phone just updates')}
     ${cb('digest', '☀ Morning digest', state.settings.digestTime ? `A short event at ${fmt(state.settings.digestTime)} each day with a summary of the day, as of the last sync` : 'Turn it on in ⚙ Settings first')}
     ${cb('classes', 'Class times', 'Untick if your classes are already in your phone calendar')}
-    ${cb('popup', '💬 Show a popup each time my phone is updated', 'Lists what was added, changed or removed', false)}
+    ${cb('popup', '💬 Show a small "Synced with phone" note each time', 'A quick confirmation in the corner, gone after a couple of seconds', false)}
     ${cb('backup', '☁ Also keep an online backup of all my planner data', 'Saves a full copy next to the calendar file, so a wiped browser can be restored. Anyone with the private link could read it.', false)}`;
 
   let body;
@@ -3087,6 +3157,33 @@ document.addEventListener('change', e => {
   ui.exportOpts[k] = e.target.type === 'radio' ? e.target.value === '1' : e.target.checked;
   const sc = $('#modalCard').scrollTop; phoneModal(); $('#modalCard').scrollTop = sc;
 });
+
+/* Studyscape open in more than one tab/window (e.g. a pinned tab + the desktop shortcut): keep every copy
+   in step, so an older copy can never save over newer changes, and reminders fire only once. */
+window.addEventListener('storage', e => {
+  if (!e.newValue) return;
+  try {
+    if (e.key === STORE) {
+      state = load(); flexCache.clear();
+      if (!drag && $('#modal').classList.contains('hidden') && $('#pop').classList.contains('hidden')) render();
+    } else if (e.key === REM_KEY) {
+      const n = JSON.parse(e.newValue);
+      Object.assign(remState, n, { fired: { ...remState.fired, ...(n.fired || {}) } });
+    } else if (e.key === SYNC_KEY) {
+      const n = JSON.parse(e.newValue);
+      for (const k of Object.keys(sync)) delete sync[k];
+      Object.assign(sync, n); syncBadge();
+    }
+  } catch { /* ignore a half-written value */ }
+});
+// another tab may already have shown this reminder
+function claimFire(key) {
+  try {
+    const f = JSON.parse(localStorage.getItem(REM_KEY))?.fired?.[key];
+    if (f) { remState.fired[key] = f; return false; }
+  } catch { }
+  return true;
+}
 
 /* ---------- go ---------- */
 render();
