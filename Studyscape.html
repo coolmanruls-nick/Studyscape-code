@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Studyscape · Study Planner</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="aurora" aria-hidden="true"><span></span><span></span><span></span></div>
+
+  <div class="app">
+    <aside class="side">
+      <div class="brand">
+        <div class="logo" aria-hidden="true"></div>
+        <div>
+          <h1>Studyscape</h1>
+          <p>plan the work · work the plan</p>
+        </div>
+      </div>
+
+      <section class="card next" id="nextCard"></section>
+
+      <section class="card">
+        <div class="card-h"><h3>Today</h3><span class="muted sm" id="todayDate"></span></div>
+        <div id="todayList"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-h"><h3>Week goals</h3><span class="muted sm" id="goalsHead"></span><button class="ghost sm" data-act="goals">Edit</button></div>
+        <div id="goalsList"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-h"><h3>Deadlines</h3><span class="grow"></span><button class="ghost sm" data-act="syllabus" title="Paste dates from a syllabus">📋 Syllabus</button><button class="ghost sm" data-act="add">+ Add</button></div>
+        <div id="deadlines"></div>
+      </section>
+
+      <section class="card" id="stats"></section>
+    </aside>
+
+    <main class="main">
+      <header class="top">
+        <div class="nav">
+          <button class="icon" data-act="prev" title="Previous (←)">‹</button>
+          <button class="pill" data-act="today" title="Today (T)">Today</button>
+          <button class="icon" data-act="next" title="Next (→)">›</button>
+          <h2 id="rangeLabel"></h2>
+        </div>
+        <div class="tools">
+          <div class="seg" id="viewSeg">
+            <button data-view="week">Week</button>
+            <button data-view="month">Month</button>
+          </div>
+          <button class="ghost modepill" id="modePill" data-act="modeMenu">🎓 School ▾</button>
+          <button class="ghost" data-act="goals">🎯 Goals</button>
+          <button class="ghost" data-act="phone" title="Send events + reminders to your iPhone">📲 Phone</button>
+          <button class="ghost" data-act="courses">Courses</button>
+          <button class="ghost" data-act="avail">Free time</button>
+          <button class="ghost icon" data-act="settings" title="Settings">⚙</button>
+          <button class="primary" data-act="add" title="Add a deadline, research block or event (N)">+ New</button>
+        </div>
+      </header>
+      <div id="banner"></div>
+      <div id="view" class="view"></div>
+    </main>
+  </div>
+
+  <div id="pop" class="pop hidden"></div>
+  <div id="modal" class="modal hidden"><div class="modal-card" id="modalCard"></div></div>
+  <div id="toast" class="toast"></div>
+  <div id="reminders"></div>
+  <canvas id="fx"></canvas>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,5 +1,5 @@
 # TO OPEN
-DOUBLE CLICK index.html
+DOUBLE CLICK Studyscape.html
 # Studyscape-code
 - Schedule creator for daily use that can pair with a phone
 # PURPOSE
