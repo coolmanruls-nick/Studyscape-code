@@ -14,12 +14,19 @@ DOUBLE CLICK Studyscape.html
 - Can select "Can't make it" on a session
 - "Mark Done" logs study time and tracks progress
 - Warns free time if there isn't enough time to finish an item
+- Long breaks: after 2+ hours of back-to-back study a longer break is added
+    - "Keep going" button skips it (asks to confirm first)
+    - Length and when it kicks in are changeable in settings
 # CALENDAR ADDITIONS
 - Assignments and projects:
     - Due time
     - Total "work session time"
 - Quizzes and Exams:
-    - How much study time is required
+    - NOT a due time, just a marker for the date/start time of the test
+    - How much study time is wanted before it
+    - Study blocks are spread over the days leading up to it
+    - Every study block done counts toward that total
+    - Moves to completed on its own once the test time passes (never "overdue")
 - Research Blocks:
     - Repeats on chosen days
     - Can be fixed times, flexible (dynamically chosen based on schedule)
@@ -36,6 +43,11 @@ DOUBLE CLICK Studyscape.html
     - Term span
 - Free time:
     - Windows for each day of the week
+- Syllabus quick-add:
+    - Paste a list of dates from a syllabus, turns them all into deadlines at once
+    - Understands lots of date styles (2026-02-14, Feb 14, 14 Feb, 2/14) and times
+    - Picks the type from keywords (quiz, exam, midterm, project, essay...)
+    - Preview and untick anything before adding
 # CALENDAR
 - Week and Month Views
 - Goals: Assigned for a week
@@ -46,9 +58,20 @@ DOUBLE CLICK Studyscape.html
 - Due and Dates row at the top for each day of deadlines and special dates
 - Big written sections DUE / QUIZ / EXAM boxes for due time
 - Drag any box to move anywhere on the calender
-    - Can overlap parallel with other events
     - Moved study sesh get pinned, rest of the plan dynamically changes around it
+    - Moved events claim that whole free-time block for the day (study goes elsewhere)
+- Change an event's time:
+    - Drag the bottom edge to make it longer/shorter, or click it and type a time
+    - Just for that day, OR apply to future days too
+    - If applying to the future would wreck the schedule (deadlines short, class clashes) it warns you first ("Apply anyway" if you really want)
+    - "Put back" returns it to its usual time
+- Merging:
+    - Same type events at the same time stay as ONE block instead of side by side
+    - Same time due boxes merge too
+    - Pinned study sessions touching another session of the same item join into one block
+- Click a study session to set its exact time
 - "Break" boxes can be assigned and adjusted between study sesh in short gaps
+- Classes can be hidden from the calendar (setting)
 # Staying on track
 - Color coded deadlines listed by urgency
     - RED: Due today or overdue
@@ -58,6 +81,7 @@ DOUBLE CLICK Studyscape.html
 - Labels:
     - SUBMIT TODAY
     - DUE TOMORROW
+    - EXAM / QUIZ TODAY or TOMORROW
     - OVERDUE
 - UP NEXT:
     - countdown to next sessions
@@ -69,10 +93,49 @@ DOUBLE CLICK Studyscape.html
     - Day streak
     - Done v. Planned
 - CONFETTI IF FINISHED
+- Auto-archive: finished items older than 2 weeks fold away so lists stay short
+# END OF BLOCK CHECK-IN
+- When a study block ends a card pops up (plus chime and notification) asking how it went
+- Assignments and projects:
+    - "Finished it!": marks the whole thing complete and clears its other blocks
+    - "Worked on it, not done": logs the time, then "Sounds right" or add +30m / +1h / +2h and new blocks appear
+    - "Didn't get to it": time moves into your next free slot
+- Exams and quizzes:
+    - "Done": counts toward the study total
+    - "Did some of it": pick how much (15m, 30m...), the rest is planned again
+    - "Didn't get to it": re-planned
+- "Ask me later": ended block stays on the calendar as a striped box with a "?" to answer anytime
+- Blocks lock in place once they start (even if the laptop was asleep)
+- "Finished it" also on a study block's popup and Up Next card to finish early (assignments/projects only)
+# PUSH AHEAD
+- Something came up? "Push ahead" on any event or study block (and "Push" on Up Next)
+- 1 hour is the default, also 15m, 30m, 2h, 3h, Tomorrow, or an exact time
+- Each choice shows the time it lands on
+- Already started? It pushes from now
+- Only that one day moves for weekly events
+# RIGHT NOW MODE
+- Button at the top: are you doing School or Life stuff right now?
+- Life stuff: pick a label (Gym, Work, Family...) and how long (30 min, 1 hour, 2 hours, until tonight)
+    - Study moves out of the way and study reminders pause
+- "Done for today": clears the rest of today's study
+- School: back to the plan
+- Picks itself automatically based on your free time windows
+# AVOIDING BURNOUT
+- Load meter: Light / Normal / Heavy for every day and the whole week
+    - Warns if next week is heavy before it hits
+- School vs life balance bar:
+    - Shows how the week splits between school and life time
+    - Warns (with a fire tag) if 3+ days in a row go over your school-hours limit (setting)
+- Weekly planning prompt (Sunday/Monday):
+    - One screen to check what's due, see the week's load, confirm free time, pick days off and set goals
 # REMINDERS
 - Alert card popup and chime inside the page, windows notifications if allowed
 - Caches reminders missed while asleep (up to 15 minutes)
 - Reminder times can be set for EACH item, defaults for deadlines, research, misc events and special dates
+- One reminder per deadline by default (1 day before), exams get two (3 days and 1 day)
+- Morning digest: ONE summary each morning instead of lots of alerts
+    - Today's sessions, classes, events, what's due / coming up in the next 3 days, goals left, load of the day
+    - Also goes to the phone
 - Optional: Before study sesh and classes
 # PHONE SYNC (APPLE CALENDAR)
 - Live Sync:
@@ -87,14 +150,18 @@ DOUBLE CLICK Studyscape.html
     - Blue: Updating
     - Red: Problem
 - Re-syncs after Computer wake-up
-- Choose what goes to the phone
+- Choose what goes to the phone (deadlines, research, misc events, special dates, study sessions, classes, morning digest)
 - One-time file download:
     - If you just want a concrete file of calendar (NO CHANGES UPDATE TO PHONE UNLESS REDOWNLOAD)
 - Optional online backup of all data
+# SETTINGS
+- Organized in tabs: Study plan, Reminders, Calendar, Balance, Data
 # DATA
 - All data is saved in your own browser
 - No account, no server, no install
-- Export and import backups 
+- Export and import backups
+- Backup reminder: gentle nudge if you haven't backed up in 30 days
+- End term: one button archives finished courses and old deadlines, keeps your free-time template (backup is saved first, can be restored)
 - "START FRESH" clears Sample data example
 # SHORTCUTS
 <- or ->: To change week
