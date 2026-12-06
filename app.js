@@ -925,8 +925,8 @@ function renderWeek() {
       if (lbs.some(b => b.start === study[i - 1][1])) continue;
       if (gap > 0 && gap <= 30) html += `<div class="brk" style="top:${y(study[i - 1][1])}px;height:${y(study[i][0]) - y(study[i - 1][1])}px"><span>☕ Break · ${gap}m</span></div>`;
     }
-    // big DUE / QUIZ / EXAM boxes
-    for (const t of state.tasks.filter(t => t.due === key && isDeadline(t))) {
+    // big DUE / QUIZ / EXAM boxes (finished ones only get a ✓ in the "Due & dates" row at the top)
+    for (const t of state.tasks.filter(t => t.due === key && isDeadline(t) && !t.done)) {
       const c = course(t.courseId), dm = toMin(t.dueTime), yy = y(dm), boxH = 58;
       const work = isWork(t.type);
       const word = t.done ? 'DONE ✓' : work ? 'DUE' : TYPES[t.type].label.toUpperCase();
