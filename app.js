@@ -615,7 +615,7 @@ function renderGoals() {
         const d = goalDone(wk, g.id, l);
         return `<div class="gline ${d ? 'done' : ''}" data-act="toggleGoal" data-gid="${g.id}" data-line="${esc(l)}"><span class="ck">${d ? '✓' : ''}</span><span>${esc(l)}</span></div>`;
       }).join('')}</div>`).join('')
-    : `<div class="empty">No goals set for this week yet.</div><button class="ghost sm" data-act="goals" style="margin-top:6px">🎯 Set goals</button>`;
+    : `<div class="empty">No goals set for this week yet.${leftoverCount(wk) ? ` ${leftoverCount(wk)} from last week ${leftoverCount(wk) > 1 ? "weren't" : "wasn't"} finished; you can repeat them.` : ''}</div><button class="ghost sm" data-act="goals" style="margin-top:6px">🎯 Set goals</button>`;
 }
 
 function renderNext() {
@@ -1366,6 +1366,26 @@ function coursesModal() {
   $('#modalCard').scrollTop = prev;
 }
 
+/* Goals left unticked last week: offered as one-tap "↻ repeat" chips under each goal box when you set up
+   the new week. Anything you don't repeat simply ends with its week. */
+function leftoverGoals(wk, gid) {
+  const prev = ymd(addDays(parse(wk), -7)), now = new Set(goalLines(wk, gid));
+  return goalLines(prev, gid).filter(l => !goalDone(prev, gid, l) && !now.has(l));
+}
+const leftoverCount = wk => goalTargets().reduce((a, t) => a + leftoverGoals(wk, t.id).length, 0);
+function goalField(t, wk, ph) {
+  const left = leftoverGoals(wk, t.id), g = state.goals?.[wk]?.text || {};
+  return `<label class="goalfld" style="--c:${t.color}"><span><i></i>${esc(t.name)}</span>
+      <textarea data-goal="${t.id}" data-wk="${wk}" rows="2" placeholder="${ph}">${esc(g[t.id] || '')}</textarea></label>
+    ${left.length ? `<div class="carry"><span class="carry-h">↩ Not finished last week:</span>${left.map(l =>
+      `<button type="button" class="ghost sm" data-act="goalRepeat" data-gid="${t.id}" data-line="${esc(l)}" title="Repeat it this week">↻ ${esc(l)}</button>`).join('')}</div>` : ''}`;
+}
+function carryNote(wk) {
+  const n = leftoverCount(wk);
+  return n ? `<div class="carrynote">↩ ${n} goal${n > 1 ? 's' : ''} from last week ${n > 1 ? "weren't" : "wasn't"} finished. Tap ↻ to repeat one this week, or just write new ones.
+    <button type="button" class="ghost sm" data-act="goalRepeatAll">↻ Repeat all</button></div>` : '';
+}
+
 function goalsModal(wk) {
   const g = state.goals?.[wk]?.text || {};
   const isThis = wk === weekKey(new Date());
@@ -1373,8 +1393,8 @@ function goalsModal(wk) {
     <p class="lead">What do you want to get done${isThis ? ' this week' : ''}? Write one goal per line. Each course's goals show up inside its study boxes, and research goals inside your research blocks. Tick them off in the sidebar as you go.</p>
     <div class="goalwk"><button class="ghost sm" data-act="goalsPrev" data-wk="${wk}">‹ Previous week</button><span class="grow"></span>
       <button class="ghost sm" data-act="goalsNext" data-wk="${wk}">Next week ›</button></div>
-    ${goalTargets().map(t => `<label class="goalfld" style="--c:${t.color}"><span><i></i>${esc(t.name)}</span>
-      <textarea data-goal="${t.id}" data-wk="${wk}" rows="2" placeholder="${t.id === '_' ? 'e.g. Go to the gym 3x, sleep before midnight' : 'e.g. Finish problem set 6\nReview chapter 4 notes'}">${esc(g[t.id] || '')}</textarea></label>`).join('')}
+    ${carryNote(wk)}
+    ${goalTargets().map(t => goalField(t, wk, t.id === '_' ? 'e.g. Go to the gym 3x, sleep before midnight' : 'e.g. Finish problem set 6\nReview chapter 4 notes')).join('')}
     <div class="actions"><span class="grow"></span><button class="primary" data-act="close">Done</button></div>`, true);
 }
 
@@ -1403,8 +1423,8 @@ function planWeekModal(wk) {
       return `<div class="${off ? 'off' : ''}"><b>${DOW[parse(k).getDay()]} ${parse(k).getDate()}</b><span>${off ? '☾ day off' : ws2.length ? ws2.map(w => `${fmt(toMin(w.start))}–${fmt(toMin(w.end))}`).join(', ') : 'no free time'}</span>
         <button class="ghost sm" data-act="pwDayOff" data-day="${k}" data-wk="${wk}">${off ? 'Make it a study day' : 'Take the day off'}</button></div>`; }).join('')}</div>
     <div class="fld" style="margin-top:14px">4 · Goals for the week</div>
-    ${goalTargets().map(t => `<label class="goalfld" style="--c:${t.color}"><span><i></i>${esc(t.name)}</span>
-      <textarea data-goal="${t.id}" data-wk="${wk}" rows="2" placeholder="${t.id === '_' ? 'e.g. Gym 3x, sleep before midnight' : 'One goal per line'}">${esc(g[t.id] || '')}</textarea></label>`).join('')}
+    ${carryNote(wk)}
+    ${goalTargets().map(t => goalField(t, wk, t.id === '_' ? 'e.g. Gym 3x, sleep before midnight' : 'One goal per line')).join('')}
     <div class="actions"><button class="ghost" data-act="close">Later</button><span class="grow"></span><button class="primary" data-act="pwDone" data-wk="${wk}">✓ I'm set for the week</button></div>`, true);
   $('#modalCard').scrollTop = sc;
 }
@@ -1740,6 +1760,16 @@ const actions = {
     save(); render();
     if (g.done[k]) { const r = el.getBoundingClientRect(); burst(r.left + 20, r.top + r.height / 2, '#34e0a1', 24); }
   },
+  goalRepeat: el => {
+    const ta = $(`#modal textarea[data-goal="${el.dataset.gid}"]`); if (!ta) return;
+    ta.value = ta.value.trim() ? `${ta.value.replace(/\s+$/, '')}\n${el.dataset.line}` : el.dataset.line;
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    const box = el.closest('.carry'); el.remove();
+    if (box && !box.querySelector('button')) box.remove();
+    const left = $$('#modal [data-act=goalRepeat]').length;
+    if (!left) $('#modal .carrynote')?.remove();
+  },
+  goalRepeatAll: () => { $$('#modal [data-act=goalRepeat]').forEach(b => actions.goalRepeat(b)); toast('↻ Repeated last week\'s unfinished goals'); },
   goalsPrev: el => goalsModal(ymd(addDays(parse(el.dataset.wk), -7))),
   goalsNext: el => goalsModal(ymd(addDays(parse(el.dataset.wk), 7))),
   unpin: el => {
