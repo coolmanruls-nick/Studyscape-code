@@ -62,7 +62,8 @@ function dur(m) {
 }
 const hrs = m => { const h = m / 60; return (Math.round(h * 10) / 10).toString().replace(/\.0$/, '') + 'h'; };
 const nowAbs = () => { const n = new Date(); return dayNum(ymd(n)) * 1440 + n.getHours() * 60 + n.getMinutes(); };
-const startOfWeek = d => { const x = addDays(d, 0); return addDays(x, -((x.getDay() + 6) % 7)); };
+// weeks run Sunday → Saturday (weekly goals end at midnight Saturday)
+const startOfWeek = d => { const x = addDays(d, 0); return addDays(x, -x.getDay()); };
 const prettyDate = s => { const d = parse(s); return `${DOW[d.getDay()]}, ${MON[d.getMonth()]} ${d.getDate()}`; };
 
 /* ---------- state ---------- */
@@ -116,6 +117,7 @@ function demo() {
     },
     goalsDismissed: {},
     exported: {},
+    weekStart: 'sun',
     settings: {
       maxSession: 90, breakMin: 10, bufferDays: 1, classBuffer: 10,
       remindSessions: 10, remindClasses: 0,
@@ -149,6 +151,13 @@ function blank() {
 function migrate(s) {
   const b = blank();
   const st = { ...b, ...s, settings: { ...b.settings, ...(s.settings || {}), remindDefaults: { ...b.settings.remindDefaults, ...(s.settings?.remindDefaults || {}) } } };
+  if (s.weekStart !== 'sun') {
+    const toSun = obj => Object.fromEntries(Object.entries(obj || {}).map(([k, v]) =>
+      [/^\d{4}-\d{2}-\d{2}$/.test(k) && parse(k).getDay() === 1 ? ymd(addDays(parse(k), -1)) : k, v]));
+    st.goals = toSun(s.goals); st.goalsDismissed = toSun(s.goalsDismissed);
+    st.weekPlanned = toSun(s.weekPlanned); st.burnoutDismissed = toSun(s.burnoutDismissed);
+    st.weekStart = 'sun';
+  }
   st.courses = st.courses || []; st.tasks = st.tasks || []; st.log = st.log || []; st.pins = st.pins || []; st.skips = st.skips || []; st.blocked = st.blocked || [];
   return st;
 }
@@ -563,11 +572,11 @@ function renderBanner() {
   const el = $('#banner');
   const riskIds = Object.keys(plan.risk);
   let html = '';
-  // Sunday (for the coming week) or the start of the week: one screen to plan it
+  // Saturday (for the coming week) or the start of the week: one screen to plan it
   const pw = planWeekKey();
   if (!state.weekPlanned?.[pw] && !state.goalsDismissed?.[pw] && (state.courses.length || state.tasks.length)) {
     const wl = weekLoad(parse(pw));
-    html += `<div class="banner goal"><span>🗓 ${new Date().getDay() === 0 ? 'New week tomorrow' : 'New week'}! Take 2 minutes to plan it: check what's due, confirm your free time and set goals.
+    html += `<div class="banner goal"><span>🗓 ${new Date().getDay() === 6 ? 'New week tomorrow' : 'New week'}! Take 2 minutes to plan it: check what's due, confirm your free time and set goals.
       <i class="wkload ld-${wl.lvl}">${LOAD_WORD[wl.lvl]} week</i></span><span class="grow"></span>
       <button class="ghost sm" data-act="dismissGoals">Not now</button><button class="primary sm" data-act="planWeek">Plan my week</button></div>`;
   }
@@ -1062,7 +1071,7 @@ function renderMonth() {
       ${dues.slice(0, 3).join('')}${dues.length > 3 ? `<span class="mins">+${dues.length - 3} more</span>` : ''}
     </div>`;
   }).join('');
-  $('#view').innerHTML = `<div class="mo-head">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => `<div>${d}</div>`).join('')}</div><div class="mo">${cells}</div>`;
+  $('#view').innerHTML = `<div class="mo-head">${DOW.map(d => `<div>${d}</div>`).join('')}</div><div class="mo">${cells}</div>`;
 }
 
 /* =========================================================
@@ -1332,7 +1341,7 @@ function taskModal(id, preset) {
   }));
 }
 
-const DAY_ORDER = [[1, 'M'], [2, 'T'], [3, 'W'], [4, 'Th'], [5, 'F'], [6, 'Sa'], [0, 'Su']];
+const DAY_ORDER = [[0, 'Su'], [1, 'M'], [2, 'T'], [3, 'W'], [4, 'Th'], [5, 'F'], [6, 'Sa']];
 const meetRow = (c, m) => `<div class="meet" data-mid="${m.id}">
   <select data-m="kind">${[...new Set([...KINDS, m.kind])].map(k => `<option ${k === m.kind ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select>
   <div class="days">${DAY_ORDER.map(([d, l]) => `<button type="button" class="${m.days.includes(d) ? 'on' : ''}" data-act="toggleMeetDay" data-cid="${c.id}" data-mid="${m.id}" data-d="${d}" title="${DOW_LONG[d]}">${l}</button>`).join('')}</div>
@@ -1370,8 +1379,10 @@ function goalsModal(wk) {
 }
 
 /* ---------- weekly planning ---------- */
-// on Sunday you plan the week that starts tomorrow; any other day, the current week
-const planWeekKey = () => weekKey(new Date().getDay() === 0 ? addDays(new Date(), 1) : new Date());
+// on Saturday you plan the week that starts tomorrow (Sunday); any other day, the current week.
+// Goals you set for next week only show once it starts: this week's goals end at midnight Saturday,
+// finished or not.
+const planWeekKey = () => weekKey(new Date().getDay() === 6 ? addDays(new Date(), 1) : new Date());
 function planWeekModal(wk) {
   const ws = parse(wk), days = [...Array(7)].map((_, i) => ymd(addDays(ws, i)));
   const wl = weekLoad(ws), end = ymd(addDays(ws, 13));
@@ -1529,7 +1540,7 @@ function restoreTerm(i) {
 const PALETTE = ['#8b5cf6', '#10d9a8', '#ff8a3d', '#38bdf8', '#f472b6', '#facc15', '#a3e635', '#fb7185', '#2dd4bf', '#c084fc'];
 
 function availModal() {
-  const order = [1, 2, 3, 4, 5, 6, 0];
+  const order = [0, 1, 2, 3, 4, 5, 6];
   const rows = order.map(d => {
     const ws = state.availability[d] || [];
     return `<div class="avrow" data-dow="${d}"><div class="dn">${DOW[d]}</div><div>
