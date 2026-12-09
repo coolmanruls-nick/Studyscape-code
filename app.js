@@ -1195,6 +1195,15 @@ function showPop(target) {
   pop.style.left = x + 'px'; pop.style.top = yy + 'px';
 }
 const hidePop = () => { $('#pop').classList.add('hidden'); ui.pushOpen = null; };
+/* Keep the popup fully on screen: blocks near the end of the day open it higher up, and it moves up again
+   whenever it grows (e.g. opening Push ahead or Switch). If it's taller than the window it scrolls. */
+function fitPop() {
+  const pop = $('#pop'); if (pop.classList.contains('hidden')) return;
+  const ph = pop.offsetHeight, top = parseFloat(pop.style.top) || 0;
+  if (top + ph > innerHeight - 10) pop.style.top = Math.max(10, innerHeight - ph - 10) + 'px';
+}
+new ResizeObserver(fitPop).observe($('#pop'));
+addEventListener('resize', fitPop);
 function popGoals(dateKey, ids) {
   const g = goalsFor(dateKey, ids); if (!g) return '';
   return `<div class="pgoals"><b>🎯 This week's goals</b>${g.lines.map(l => `<div class="${goalDone(g.wk, g.id, l) ? 'done' : ''}">${goalDone(g.wk, g.id, l) ? '✓' : '○'} ${esc(l)}</div>`).join('')}</div>`;

@@ -798,3 +798,6 @@ button.mm-opt:hover { background: rgba(255,255,255,0.07); }
 .sw-chips button { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sw-chips button i { width: 8px; height: 8px; border-radius: 50%; background: var(--c); flex: none; }
 .swappick select { flex: 1; min-width: 0; }
+
+/* popup never runs off the bottom of the window; scrolls if taller than it */
+.pop { max-height: calc(100vh - 20px); overflow-y: auto; overscroll-behavior: contain; }
