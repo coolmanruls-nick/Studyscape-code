@@ -2704,9 +2704,7 @@ function checkReminders() {
     if (remState.fired[k] || now - endAbs > 30 || !claimFire(k)) continue;
     remState.fired[k] = now; saveRem();
     const t = task(p.taskId);
-    if ('Notification' in window && Notification.permission === 'granted') {
-      try { const n = new Notification(`⏱ ${t.title}: block ended`, { body: 'Did you finish it? Tap to check in.', tag: k }); n.onclick = () => { window.focus(); n.close(); }; } catch { }
-    }
+    sysNotify(`⏱ ${t.title}: block ended`, 'Did you finish it? Open Studyscape to check in.', k);
     chime(); renderCheckin();
   }
   // morning digest (catches up any time before 10 PM if the laptop was asleep at digest time)
@@ -2745,13 +2743,8 @@ function fireReminder(r) {
     if (b.dataset.rem === 'snooze') setTimeout(() => fireReminder({ ...r, key: r.key + '|z' + Date.now() }), 5 * 60_000);
   });
   box.prepend(card);
-  // system notification (only if the browser allows it)
-  if ('Notification' in window && Notification.permission === 'granted') {
-    try {
-      const n = new Notification(`⏰ ${r.title}`, { body: `${when} · ${r.sub}`, tag: r.key, requireInteraction: true });
-      n.onclick = () => { window.focus(); n.close(); };
-    } catch { /* not allowed here */ }
-  }
+  // system notification (a Windows notification in the desktop app, a browser pop-up otherwise)
+  sysNotify(`⏰ ${r.title}`, `${when} · ${r.sub}`, r.key, true);
   chime();
   // flash the tab title so you notice it from another tab
   stopFlash();
@@ -2779,7 +2772,28 @@ function chime() {
   } catch { /* sound unavailable */ }
 }
 
+/* System notifications. In the Studyscape desktop app they're real Windows notifications (Tauri's
+   notification plugin); in a browser they're the browser's own pop-ups. */
+const tauriNotify = window.__TAURI__?.notification;
+let desktopNotifyOn = false;
+if (tauriNotify) (async () => {
+  try { desktopNotifyOn = (await tauriNotify.isPermissionGranted()) || (await tauriNotify.requestPermission()) === 'granted'; } catch { }
+  const s = $('#notifStatus'); if (s) s.textContent = notifStatusText();
+})();
+const sysNotifyOn = () => tauriNotify ? desktopNotifyOn : ('Notification' in window && Notification.permission === 'granted');
+function sysNotify(title, body, tag, sticky) {
+  if (!sysNotifyOn()) return;
+  try {
+    if (tauriNotify) return tauriNotify.sendNotification({ title, body });
+    const n = new Notification(title, { body, tag, requireInteraction: !!sticky });
+    n.onclick = () => { window.focus(); n.close(); };
+  } catch { /* not allowed here */ }
+}
+
 function notifStatusText() {
+  if (tauriNotify) return desktopNotifyOn
+    ? '✓ Windows notifications are on. Reminders also appear inside Studyscape with a chime. Keep Studyscape open (minimized is fine).'
+    : 'Windows notifications are off for Studyscape. Turn them on in Windows Settings → System → Notifications → Studyscape, then click "Allow pop-ups".';
   if (!('Notification' in window)) return 'This browser can\'t show system pop-ups, so reminders appear inside Studyscape with a chime. Keep the tab open (minimized is fine).';
   if (Notification.permission === 'granted') return '✓ System pop-ups are on. Reminders also appear inside Studyscape with a chime. Keep the tab open (minimized is fine).';
   if (Notification.permission === 'denied') return 'Your browser blocked system pop-ups for this page, so reminders appear inside Studyscape with a chime. Keep the tab open (minimized is fine).';
@@ -3182,6 +3196,12 @@ Object.assign(actions, {
   phone: () => phoneModal(),
   doExport: () => doExport(),
   enableNotif: async () => {
+    if (tauriNotify) {
+      try { desktopNotifyOn = (await tauriNotify.isPermissionGranted()) || (await tauriNotify.requestPermission()) === 'granted'; } catch { }
+      const s = $('#notifStatus'); if (s) s.textContent = notifStatusText();
+      if (desktopNotifyOn) tauriNotify.sendNotification({ title: '🔔 Studyscape notifications are on', body: 'Your reminders will show up here.' });
+      return toast(desktopNotifyOn ? '🔔 Windows notifications on' : 'Turn on Studyscape in Windows Settings → Notifications');
+    }
     if (!('Notification' in window)) return toast('This browser can\'t show system pop-ups. In-app alerts will still work.');
     try { await Notification.requestPermission(); } catch { }
     const s = $('#notifStatus'); if (s) s.textContent = notifStatusText();

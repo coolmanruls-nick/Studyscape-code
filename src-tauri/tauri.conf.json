@@ -12,6 +12,7 @@
     "beforeBuildCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File copy-web.ps1"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [
       {
         "title": "Studyscape",
