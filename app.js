@@ -666,41 +666,49 @@ function renderToday() {
   ];
   const specials = specialsOn(key).filter(o => o.allDay).map(o => `<div class="ti special" style="--c:${specialColor(o.t)}" data-task="${o.t.id}">
     <div class="sw"></div><div class="tt"><b>${esc(o.t.title)}</b><span>Special date · all day${o.t.notes ? ' · ' + esc(o.t.notes) : ''}</span></div>
-    <div class="ck cl">✧</div></div>`).join('');
-  if (!items.length && !classes.length) {
-    $('#todayList').innerHTML = specials + (specials ? '' : `<div class="empty">${state.blocked.includes(key) ? 'Day off. Rest up 🌙' : 'No classes or study sessions today.'}</div>`);
+    <div class="ck cl">✧</div></div>`);
+  // what's due (or being sat) today, checked off when finished
+  const dues = state.tasks.filter(t => isDeadline(t) && t.due === key).sort((a, b) => dueAbs(a) - dueAbs(b)).map(t => {
+    const c = course(t.courseId), dm = toMin(t.dueTime);
+    return `<div class="ti ${t.done ? 'done' : ''}" style="--c:${c.color}" data-task="${t.id}">
+      <div class="sw"></div><div class="tt"><b>${TYPES[t.type].icon} ${esc(t.title)}</b><span>${isTest(t.type) ? `${TYPES[t.type].label} at` : 'Due'} ${fmt(dm)} · ${esc(c.name)}</span></div>
+      <div class="ck">${t.done ? '✓' : ''}</div></div>`;
+  });
+  const dueRows = dues.length ? `<div class="tsec"><div class="tsec-h">⏳ Due today<span>${dues.length}</span></div>${dues.join('')}</div>` : '';
+  if (!items.length && !classes.length && !specials.length && !dues.length) {
+    $('#todayList').innerHTML = `<div class="empty">${state.blocked.includes(key) ? 'Day off. Rest up 🌙' : 'No classes or study sessions today.'}</div>`;
     return;
   }
   const total = items.reduce((a, i) => a + i.end - i.start, 0), doneM = items.filter(i => i.done).reduce((a, i) => a + i.end - i.start, 0);
-  const all = [...items, ...classes.map(x => ({ cls: x }))].sort((a, b) => (a.cls ? a.cls.start : a.start) - (b.cls ? b.cls.start : b.start));
-  let prevStudyEnd = null;
-  $('#todayList').innerHTML = specials + all.map(i => {
-    if (!i.cls) {
-      const gap = prevStudyEnd == null ? -1 : i.start - prevStudyEnd;
-      prevStudyEnd = i.end;
-      const lb = plan.longBreaks.find(b => b.date === key && b.start === i.start - gap);
-      if (lb) return `<div class="ti brkrow long"><span>🧘 Long break · ${gap}m</span><button class="ghost sm" data-act="keepGoing" data-key="${lb.key}">Keep going</button></div>` + todayItem(i);
-      if (gap > 0 && gap <= 30) return `<div class="ti brkrow"><span>☕ Break · ${gap}m</span></div>` + todayItem(i);
-      return todayItem(i);
-    }
-    prevStudyEnd = null;
-    if (i.cls.life) {
-      const b = i.cls.life;
-      return `<div class="ti cls life" style="--c:${b.kind === 'off' ? '#818cf8' : '#5eead4'}" data-life="${b.id}">
-        <div class="sw"></div><div class="tt"><b>${esc(b.label)}</b><span>${fmt(i.cls.start)} – ${fmt(i.cls.end)} · ${b.kind === 'off' ? 'Rest' : 'Life'}</span></div>
-        <div class="ck cl">${b.kind === 'off' ? '🌙' : '🏠'}</div></div>`;
-    }
-    if (i.cls.occ) {
-      const o = i.cls.occ, t = o.t, col = t.courseId ? course(t.courseId).color : TYPES[t.type].color;
-      return `<div class="ti cls" style="--c:${col}" data-occ="${t.id}|${o.nat}">
-        <div class="sw"></div><div class="tt"><b>${esc(t.title)}</b><span>${fmt(o.start)} – ${fmt(o.end)} · ${TYPES[t.type].label}</span></div>
-        <div class="ck cl">${TYPES[t.type].icon}</div></div>`;
-    }
-    const { c, m, start, end } = i.cls;
-    return `<div class="ti cls" style="--c:${c.color}" data-cls="${c.id}|${m.id}|${key}">
+  // one small section per kind of thing, each in time order
+  const sec = (icon, title, rows, extra = '') => rows.length ? `<div class="tsec"><div class="tsec-h">${icon} ${title}<span>${rows.length}</span></div>${rows.join('')}${extra}</div>` : '';
+  const byTime = (a, b) => a.start - b.start;
+  // study (assignment, project, quiz & exam work) with the breaks between sessions
+  let prevEnd = null;
+  const study = items.sort(byTime).map(i => {
+    const gap = prevEnd == null ? -1 : i.start - prevEnd; prevEnd = i.end;
+    const lb = plan.longBreaks.find(b => b.date === key && b.start === i.start - gap);
+    if (lb) return `<div class="ti brkrow long"><span>🧘 Long break · ${gap}m</span><button class="ghost sm" data-act="keepGoing" data-key="${lb.key}">Keep going</button></div>` + todayItem(i);
+    if (gap > 0 && gap <= 30) return `<div class="ti brkrow"><span>☕ Break · ${gap}m</span></div>` + todayItem(i);
+    return todayItem(i);
+  });
+  const classRows = classes.filter(x => !x.life && !x.occ).sort(byTime).map(({ c, m, start, end }) => `<div class="ti cls" style="--c:${c.color}" data-cls="${c.id}|${m.id}|${key}">
       <div class="sw"></div><div class="tt"><b>${esc(c.name || 'Class')}</b><span>${fmt(start)} – ${fmt(end)} · ${esc(m.kind)}${m.place ? ' · ' + esc(m.place) : ''}</span></div>
-      <div class="ck cl">🎓</div></div>`;
-  }).join('') + (total ? `<div class="sm muted" style="padding:6px 4px 0">${dur(doneM)} of ${dur(total)} study done today</div>` : '');
+      <div class="ck cl">🎓</div></div>`);
+  const occRow = o => { const t = o.t, col = t.type === 'special' ? specialColor(t) : t.courseId ? course(t.courseId).color : TYPES[t.type].color;
+    return `<div class="ti cls" style="--c:${col}" data-occ="${t.id}|${o.nat}">
+      <div class="sw"></div><div class="tt"><b>${esc(t.title)}</b><span>${fmt(o.start)} – ${fmt(o.end)} · ${TYPES[t.type].label}</span></div>
+      <div class="ck cl">${TYPES[t.type].icon}</div></div>`; };
+  const occs = classes.filter(x => x.occ).map(x => x.occ).sort(byTime);
+  const lifeRows = classes.filter(x => x.life).sort(byTime).map(({ life: b, start, end }) => `<div class="ti cls life" style="--c:${b.kind === 'off' ? '#818cf8' : '#5eead4'}" data-life="${b.id}">
+      <div class="sw"></div><div class="tt"><b>${esc(b.label)}</b><span>${fmt(start)} – ${fmt(end)} · ${b.kind === 'off' ? 'Rest' : 'Life'}</span></div>
+      <div class="ck cl">${b.kind === 'off' ? '🌙' : '🏠'}</div></div>`);
+  $('#todayList').innerHTML = dueRows
+    + sec('📚', 'Study', study, total ? `<div class="sm muted tsec-f">${dur(doneM)} of ${dur(total)} study done today</div>` : '')
+    + sec('🎓', 'Classes', classRows)
+    + sec('⚗', 'Research', occs.filter(o => o.t.type === 'research').map(occRow))
+    + sec('✦', 'Events', [...specials, ...occs.filter(o => o.t.type !== 'research').map(occRow)])
+    + sec('🏠', 'Life', lifeRows);
 }
 
 function todayItem(i) {
@@ -1156,8 +1164,10 @@ function showPop(target) {
       <div class="occedit"><div class="workrow"><input type="time" id="seStart" value="${hm(s.start)}"><span class="unit">to</span><input type="time" id="seEnd" value="${tv(hm(s.end))}">
         <button class="ghost sm" data-act="sesTimeSave" data-id="${s.id}">Set time</button></div></div>
       ${pushHtml('sid', s.id, s.date, s.start, s.end)}
+      ${swapHtml(s)}
       <div class="pa"><button class="primary" data-act="doneS" data-id="${s.id}">✓ Done</button>
         <button class="ghost" data-act="pushToggle">⏩ Push ahead</button>
+        <button class="ghost" data-act="swapToggle">🔄 Switch</button>
         ${isTest(t.type) ? '' : `<button class="ghost" data-act="finishS" data-id="${s.id}" title="Marks the whole ${TYPES[t.type].label.toLowerCase()} complete and clears its other blocks">🎉 Finished it</button>`}
         <button class="ghost" data-act="skipS" data-id="${s.id}">Can't make it</button>
         ${s.pinned ? `<button class="ghost" data-act="unpin" data-id="${s.id}">Unpin</button>` : ''}
@@ -1818,7 +1828,19 @@ const actions = {
     delete t.ov[nat];
     save(); hidePop(); render(); toast('Moved back to its usual time');
   },
-  pushToggle: el => { const pp = el.closest('#pop').querySelector('.pushpick'); pp.classList.toggle('hidden'); ui.pushOpen = pp.classList.contains('hidden') ? null : pp.dataset.ref; },
+  swapToggle: el => { el.closest('#pop').querySelector('.swappick').classList.toggle('hidden'); el.closest('#pop').querySelector('.pushpick')?.classList.add('hidden'); },
+  swapS: el => {
+    const s = findSession(el.dataset.id); if (!s) return;
+    const to = task(el.dataset.to || $('#swapTo')?.value), from = task(s.taskId); if (!to) return;
+    const when = { date: s.date, start: hm(s.start), end: hm(s.end) };
+    const before = JSON.stringify(state.pins);
+    // the block now belongs to the new item (it joins any of that item's sessions right next to it)
+    if (s.pinned) state.pins = state.pins.filter(p => p.id !== s.pinId);
+    hidePop();
+    if (!placeSession({ id: s.id, taskId: to.id, pinned: false }, when)) { state.pins = JSON.parse(before); save(); render(); return; }
+    toast(`🔄 That block is now ${to.title}. ${from.title} was re-planned into your other free time.`);
+  },
+  pushToggle: el => { const pp = el.closest('#pop').querySelector('.pushpick'); pp.classList.toggle('hidden'); el.closest('#pop').querySelector('.swappick')?.classList.add('hidden'); ui.pushOpen = pp.classList.contains('hidden') ? null : pp.dataset.ref; },
   pushOpen: el => { ui.pushOpen = el.dataset.id; el.dataset.sid = el.dataset.id; showPop(el); },
   pushGo: el => {
     const w = pushTarget(el); if (!w) return;
@@ -2155,6 +2177,23 @@ function pushHtml(kind, ref, date, st, en) {
     <div class="workrow pp-at"><span class="unit">or at</span><input type="time" id="pushAt" value="${hm(Math.min(base + 60, 1440 - (en - st)))}"><button class="ghost sm" data-act="pushGo" data-by="at">Push</button></div>
   </div>`;
 }
+/* Switch a study block to different work: something else planned that day, or any other open item.
+   The block is pinned for the new item; the old item's time is re-planned into other free time. */
+function swapHtml(s) {
+  const endAbs = s.abs - s.start + s.end;
+  const ok = t => t && t.id !== s.taskId && !t.done && isDeadline(t) && dueAbs(t) >= endAbs;
+  const sameDay = [...new Set(plan.sessions.filter(x => x.date === s.date).map(x => x.taskId))].map(task).filter(ok);
+  const others = state.tasks.filter(t => ok(t) && !sameDay.includes(t)).sort((a, b) => dueAbs(a) - dueAbs(b));
+  if (!sameDay.length && !others.length) return `<div class="swappick hidden"><span class="hint">Nothing else is open to work on in this block.</span></div>`;
+  const chip = t => `<button type="button" class="ghost sm" data-act="swapS" data-id="${s.id}" data-to="${t.id}" style="--c:${course(t.courseId).color}"><i></i>${TYPES[t.type].icon} ${esc(t.title)}</button>`;
+  return `<div class="swappick hidden">
+    <div class="pp-h">🔄 Use this block for something else</div>
+    ${sameDay.length ? `<div class="sw-l">Also planned ${s.date === todayStr() ? 'today' : 'this day'}</div><div class="sw-chips">${sameDay.map(chip).join('')}</div>` : ''}
+    ${others.length ? `<div class="sw-l">Other work</div><div class="workrow"><select id="swapTo">${others.map(t => `<option value="${t.id}">${TYPES[t.type].icon} ${esc(t.title)} · ${isTest(t.type) ? '' : 'due '}${prettyDate(t.due)}</option>`).join('')}</select>
+      <button type="button" class="ghost sm" data-act="swapS" data-id="${s.id}">Switch</button></div>` : ''}
+  </div>`;
+}
+
 function pushTarget(el) {
   const d = el.closest('.pushpick').dataset, st = +d.st, en = +d.en, len = en - st;
   let date = d.date, ns;
