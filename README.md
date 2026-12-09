@@ -1,5 +1,15 @@
-# TO OPEN
-DOUBLE CLICK Studyscape.html
+# DOWNLOAD THE APP (WINDOWS)
+1. Go to the [Releases page](https://github.com/coolmanruls-nick/Studyscape-code/releases/latest)
+2. Download **Studyscape_x.x.x_x64-setup.exe** and run it (no admin needed)
+3. If Windows shows "Windows protected your PC": click **More info** then **Run anyway**
+    - This shows because the app isn't code-signed (that costs money), it's safe
+4. Open Studyscape from the Start menu
+- Updates itself: when a new version is out, Studyscape asks to update next time you open it
+- Your planner is saved only on your computer, updates never touch it
+- Starts with sample data so you can see how it works, click "Start fresh" to use your own
+# NO INSTALL
+- Download the code (green "Code" button, then "Download ZIP"), unzip, and DOUBLE CLICK Studyscape.html
+- Runs in your browser, same app, just not a separate program and no auto-updates
 # Studyscape-code
 - Schedule creator for daily use that can pair with a phone
 # PURPOSE
