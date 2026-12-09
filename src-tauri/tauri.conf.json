@@ -1,0 +1,63 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Studyscape",
+  "version": "0.1.0",
+  "identifier": "io.github.coolmanruls-nick.studyscape",
+  "build": {
+    "frontendDist": "../dist",
+    "beforeDevCommand": {
+      "script": "powershell -NoProfile -ExecutionPolicy Bypass -File copy-web.ps1",
+      "wait": true
+    },
+    "beforeBuildCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File copy-web.ps1"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Studyscape",
+        "width": 1400,
+        "height": 900,
+        "minWidth": 900,
+        "minHeight": 600,
+        "resizable": true,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "android": {
+      "debugApplicationIdSuffix": ".debug"
+    },
+    "createUpdaterArtifacts": true,
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY4MzQ3ODNDNUJBQzEyREYKUldUZkVxeGJQSGcwK0wzeTZLTWhHWTBUODBsN21GSTZaREZkVklSQmplNWdpNmt6eHBrckhoMU4K",
+      "endpoints": [
+        "https://github.com/coolmanruls-nick/Studyscape-code/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

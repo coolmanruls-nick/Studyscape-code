@@ -1,2 +1,4 @@
 # Claude Code preview config (local only)
 .claude/
+dist/
+src-tauri/target/
