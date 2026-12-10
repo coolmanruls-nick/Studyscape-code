@@ -3042,9 +3042,29 @@ async function connectSync(token) {
   if (me.scopes && !me.scopes.split(/,\s*/).includes('gist')) throw new Error('That key doesn\'t have the "gist" permission. Make a new one with only "gist" ticked.');
   sync.owner = me.json.login;
   const { files, hash } = syncPayload();
-  const g = await gh('/gists', 'POST', { description: 'Studyscape calendar (auto-updated)', public: false, files });
+  // reuse the calendar gist from an earlier install/computer so the iPhone address stays the same
+  const old = await findSyncGist();
+  const g = old ? await gh(`/gists/${old.id}`, 'PATCH', { files })
+                : await gh('/gists', 'POST', { description: SYNC_DESC, public: false, files });
   sync.gistId = g.json.id; sync.lastHash = hash; sync.lastItems = snapItems(syncPayload().items); sync.lastSync = Date.now(); sync.lastError = null;
   saveSync(); syncBadge();
+  return !!old;
+}
+const SYNC_DESC = 'Studyscape calendar (auto-updated)';
+// newest of the user's gists that Studyscape made (has studyscape.ics); checks up to 300 gists
+async function findSyncGist() {
+  let best = null;
+  for (let page = 1; page <= 3; page++) {
+    const r = await gh(`/gists?per_page=100&page=${page}`);
+    const list = Array.isArray(r.json) ? r.json : [];
+    for (const g of list) {
+      if (!g.files || !g.files[SYNC_FILE]) continue;
+      if (best && String(g.updated_at) <= String(best.updated_at)) continue;
+      best = g;
+    }
+    if (list.length < 100) break;
+  }
+  return best;
 }
 
 let syncing = false, syncTimer = null, retryTimer = null;
@@ -3215,7 +3235,7 @@ Object.assign(actions, {
     const token = $('#ghToken')?.value || '';
     if (!/^(ghp_|github_pat_|gho_)\w+/.test(token.trim())) return toast('That doesn\'t look like a GitHub key (it should start with ghp_)');
     el.disabled = true; el.textContent = 'Connecting…';
-    try { await connectSync(token); toast('🔄 Live sync is on! Now add the address to your iPhone.'); }
+    try { toast(await connectSync(token) ? '🔄 Live sync is back on, same address. Your iPhone keeps working, nothing to change there.' : '🔄 Live sync is on! Now add the address to your iPhone.'); }
     catch (e) { sync.token = null; sync.lastError = e.message; saveSync(); }
     liveSyncModal();
   },
