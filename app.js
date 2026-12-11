@@ -1392,10 +1392,13 @@ function leftoverGoals(wk, gid) {
   return goalLines(prev, gid).filter(l => !goalDone(prev, gid, l) && !now.has(l));
 }
 const leftoverCount = wk => goalTargets().reduce((a, t) => a + leftoverGoals(wk, t.id).length, 0);
+/* Each goal gets its own row, with always one empty row at the end for the next goal.
+   Enter jumps to the next row, Backspace in an empty row deletes it. Saved as one goal per line. */
+const goalInput = (v, ph) => `<div class="grow-in"><span class="gdot">○</span><input type="text" class="gin" value="${esc(v)}" placeholder="${v ? '' : esc(ph)}" maxlength="140"></div>`;
 function goalField(t, wk, ph) {
-  const left = leftoverGoals(wk, t.id), g = state.goals?.[wk]?.text || {};
-  return `<label class="goalfld" style="--c:${t.color}"><span><i></i>${esc(t.name)}</span>
-      <textarea data-goal="${t.id}" data-wk="${wk}" rows="2" placeholder="${ph}">${esc(g[t.id] || '')}</textarea></label>
+  const left = leftoverGoals(wk, t.id);
+  return `<div class="fld goalfld" style="--c:${t.color}"><span><i></i>${esc(t.name)}</span>
+      <div class="glist" data-goal="${t.id}" data-wk="${wk}" data-ph="${esc(ph)}">${[...goalLines(wk, t.id), ''].map(l => goalInput(l, ph)).join('')}</div></div>
     ${left.length ? `<div class="carry"><span class="carry-h">↩ Not finished last week:</span>${left.map(l =>
       `<button type="button" class="ghost sm" data-act="goalRepeat" data-gid="${t.id}" data-line="${esc(l)}" title="Repeat it this week">↻ ${esc(l)}</button>`).join('')}</div>` : ''}`;
 }
@@ -1409,11 +1412,11 @@ function goalsModal(wk) {
   const g = state.goals?.[wk]?.text || {};
   const isThis = wk === weekKey(new Date());
   openModal(`<h2>🎯 Goals for the week of ${prettyDate(wk)}</h2>
-    <p class="lead">What do you want to get done${isThis ? ' this week' : ''}? Write one goal per line. Each course's goals show up inside its study boxes, and research goals inside your research blocks. Tick them off in the sidebar as you go.</p>
+    <p class="lead">What do you want to get done${isThis ? ' this week' : ''}? Add as many goals as you like, one per row (Enter adds the next one). Each course's goals show up inside its study boxes, and research goals inside your research blocks. Tick them off in the sidebar as you go.</p>
     <div class="goalwk"><button class="ghost sm" data-act="goalsPrev" data-wk="${wk}">‹ Previous week</button><span class="grow"></span>
       <button class="ghost sm" data-act="goalsNext" data-wk="${wk}">Next week ›</button></div>
     ${carryNote(wk)}
-    ${goalTargets().map(t => goalField(t, wk, t.id === '_' ? 'e.g. Go to the gym 3x, sleep before midnight' : 'e.g. Finish problem set 6\nReview chapter 4 notes')).join('')}
+    ${goalTargets().map(t => goalField(t, wk, t.id === '_' ? 'Add a goal, e.g. Go to the gym 3x' : 'Add a goal, e.g. Finish problem set 6')).join('')}
     <div class="actions"><span class="grow"></span><button class="primary" data-act="close">Done</button></div>`, true);
 }
 
@@ -1443,7 +1446,7 @@ function planWeekModal(wk) {
         <button class="ghost sm" data-act="pwDayOff" data-day="${k}" data-wk="${wk}">${off ? 'Make it a study day' : 'Take the day off'}</button></div>`; }).join('')}</div>
     <div class="fld" style="margin-top:14px">4 · Goals for the week</div>
     ${carryNote(wk)}
-    ${goalTargets().map(t => goalField(t, wk, t.id === '_' ? 'e.g. Gym 3x, sleep before midnight' : 'One goal per line')).join('')}
+    ${goalTargets().map(t => goalField(t, wk, t.id === '_' ? 'Add a goal, e.g. Gym 3x' : 'Add a goal, e.g. Finish problem set 6')).join('')}
     <div class="actions"><button class="ghost" data-act="close">Later</button><span class="grow"></span><button class="primary" data-act="pwDone" data-wk="${wk}">✓ I'm set for the week</button></div>`, true);
   $('#modalCard').scrollTop = sc;
 }
@@ -1780,9 +1783,10 @@ const actions = {
     if (g.done[k]) { const r = el.getBoundingClientRect(); burst(r.left + 20, r.top + r.height / 2, '#34e0a1', 24); }
   },
   goalRepeat: el => {
-    const ta = $(`#modal textarea[data-goal="${el.dataset.gid}"]`); if (!ta) return;
-    ta.value = ta.value.trim() ? `${ta.value.replace(/\s+$/, '')}\n${el.dataset.line}` : el.dataset.line;
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    const list = $(`#modal .glist[data-goal="${el.dataset.gid}"]`); if (!list) return;
+    const last = [...$$('.gin', list)].pop();
+    last.value = el.dataset.line;
+    last.dispatchEvent(new Event('input', { bubbles: true }));
     const box = el.closest('.carry'); el.remove();
     if (box && !box.querySelector('button')) box.remove();
     const left = $$('#modal [data-act=goalRepeat]').length;
@@ -2531,12 +2535,38 @@ document.addEventListener('submit', e => {
   toast(sessions.length ? `Planned ${sessions.length} session${sessions.length > 1 ? 's' : ''} for ${rec.title}` : `Saved ${rec.title}`);
 });
 
+// goal rows: Enter goes to the next row, Backspace in an empty row deletes it
+document.addEventListener('keydown', e => {
+  if (!e.target.classList?.contains('gin')) return;
+  const glist = e.target.closest('.glist'), ins = [...$$('.gin', glist)], i = ins.indexOf(e.target);
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    if (!e.target.value.trim()) return;
+    let next = ins[i + 1];
+    if (!next) { glist.insertAdjacentHTML('beforeend', goalInput('', glist.dataset.ph)); next = [...$$('.gin', glist)].pop(); }
+    next.focus();
+  } else if (e.key === 'Backspace' && !e.target.value && i > 0) {
+    e.preventDefault();
+    const prev = ins[i - 1];
+    if (i < ins.length - 1) e.target.closest('.grow-in').remove();
+    prev.focus(); prev.setSelectionRange(prev.value.length, prev.value.length);
+    prev.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+});
+
 // live edits inside the courses & free-time modals
 document.addEventListener('input', e => {
-  const gid = e.target.dataset?.goal;
-  if (gid) {
-    const g = ((state.goals ||= {})[e.target.dataset.wk] ||= { text: {}, done: {} });
-    (g.text ||= {})[gid] = e.target.value;
+  const glist = e.target.classList?.contains('gin') && e.target.closest('.glist');
+  if (glist) {
+    let ins = [...$$('.gin', glist)];
+    // typing in the last (empty) row opens a fresh one under it
+    if (e.target === ins[ins.length - 1] && e.target.value.trim()) {
+      e.target.placeholder = '';
+      glist.insertAdjacentHTML('beforeend', goalInput('', glist.dataset.ph));
+      ins = [...$$('.gin', glist)];
+    }
+    const g = ((state.goals ||= {})[glist.dataset.wk] ||= { text: {}, done: {} });
+    (g.text ||= {})[glist.dataset.goal] = ins.map(i => i.value.trim()).filter(Boolean).join('\n');
     save(); return;
   }
   const card = e.target.closest('.ccard'); if (!card) return;

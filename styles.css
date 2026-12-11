@@ -801,3 +801,10 @@ button.mm-opt:hover { background: rgba(255,255,255,0.07); }
 
 /* popup never runs off the bottom of the window; scrolls if taller than it */
 .pop { max-height: calc(100vh - 20px); overflow-y: auto; overscroll-behavior: contain; }
+
+/* goals: one row per goal */
+.goalfld .glist { display: flex; flex-direction: column; gap: 5px; border-left: 3px solid var(--c); padding-left: 8px; text-transform: none; letter-spacing: 0; font-weight: 400; }
+.goalfld .grow-in { display: flex; align-items: center; gap: 8px; }
+.goalfld .gdot { flex: none; font-size: 12px; color: color-mix(in srgb, var(--c) 60%, white); }
+.goalfld .grow-in input { flex: 1; min-width: 0; padding-top: 7px; padding-bottom: 7px; }
+.goalfld .grow-in:last-child .gdot { opacity: .35; }
