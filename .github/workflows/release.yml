@@ -29,6 +29,23 @@ jobs:
       - name: Install the Tauri CLI
         run: npm install -g @tauri-apps/cli@^2
 
+      # this version's patch notes from CHANGELOG.md become the release description (and the app's update box)
+      - name: Read patch notes
+        id: notes
+        shell: pwsh
+        run: |
+          $v = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $lines = Get-Content CHANGELOG.md -Encoding utf8
+          $start = [array]::FindIndex([string[]]$lines, [Predicate[string]]{ param($l) $l -match "^## v$([regex]::Escape($v))\b" })
+          $notes = if ($start -ge 0) {
+            $end = [array]::FindIndex([string[]]$lines, $start + 1, [Predicate[string]]{ param($l) $l -match '^## ' })
+            if ($end -lt 0) { $end = $lines.Count }
+            ($lines[($start + 1)..($end - 1)] -join "`n").Trim()
+          } else { "Bug fixes and improvements." }
+          "notes<<NOTES_END" >> $env:GITHUB_OUTPUT
+          $notes >> $env:GITHUB_OUTPUT
+          "NOTES_END" >> $env:GITHUB_OUTPUT
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -39,7 +56,12 @@ jobs:
           tauriScript: tauri
           tagName: v__VERSION__
           releaseName: 'Studyscape v__VERSION__'
-          releaseBody: 'First time? Download and run the Studyscape setup .exe below. Already installed? Studyscape offers this update the next time you open it.'
+          releaseBody: |
+            ${{ steps.notes.outputs.notes }}
+
+            ---
+            First time? Download and run the Studyscape setup .exe below. Already installed? Studyscape offers this update the next time you open it.
+            All patch notes: https://github.com/coolmanruls-nick/Studyscape-code/blob/main/CHANGELOG.md
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true

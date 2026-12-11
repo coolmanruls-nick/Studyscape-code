@@ -1,4 +1,4 @@
-# Publishes a new version of the Studyscape desktop app.
+﻿# Publishes a new version of the Studyscape desktop app.
 #   .\release.ps1          -> bumps the last number (1.0.0 -> 1.0.1)
 #   .\release.ps1 1.2.0    -> uses that exact version
 # It sets the version, commits it, tags it and pushes. GitHub then builds the installer (about 10 minutes)
@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
 # your app changes must already be committed, or they won't be in the release
-$dirty = git status --porcelain -- Studyscape.html app.js styles.css src-tauri
+$dirty = git status --porcelain -- Studyscape.html app.js styles.css src-tauri CHANGELOG.md
 if ($dirty) {
   Write-Host "You have changes that aren't committed yet:" -ForegroundColor Yellow
   $dirty | ForEach-Object { Write-Host "  $_" }
@@ -23,6 +23,17 @@ $current = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
 if (-not $Version) { $Version = "$($Matches[1]).$($Matches[2]).$([int]$Matches[3] + 1)" }
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Version must look like 1.2.3 (got '$Version')" }
 if ([version]$Version -le [version]$current) { throw "New version $Version must be higher than the current $current" }
+
+# every release needs patch notes: a "## vX.Y.Z" section at the top of CHANGELOG.md
+$log = [IO.File]::ReadAllText((Resolve-Path 'CHANGELOG.md'))
+if ($log -notmatch "(?m)^## v$([regex]::Escape($Version))\b") {
+  Write-Host "CHANGELOG.md has no patch notes for v$Version yet." -ForegroundColor Yellow
+  Write-Host "Add a section like this at the top (under the intro), commit it, then run this again:"
+  Write-Host ""
+  Write-Host "  ## v$Version · $(Get-Date -Format 'MMM d, yyyy')"
+  Write-Host "  - What changed, in plain words"
+  exit 1
+}
 
 $re = [regex]'"version":\s*"\d+\.\d+\.\d+"'
 $text = $re.Replace($text, "`"version`": `"$Version`"", 1)
