@@ -24,7 +24,7 @@
       <section class="card next" id="nextCard"></section>
 
       <section class="card">
-        <div class="card-h"><h3>Today</h3><span class="muted sm" id="todayDate"></span></div>
+        <div class="card-h"><h3>Today</h3><span class="muted sm" id="todayDate"></span><button class="ghost sm hidden" id="wrapBtn" data-act="wrapUp" title="See how today went and what's next">🌙 Wrap up</button></div>
         <div id="todayList"></div>
       </section>
 
@@ -56,11 +56,12 @@
           </div>
           <button class="ghost modepill" id="modePill" data-act="modeMenu">🎓 School ▾</button>
           <button class="ghost" data-act="goals">🎯 Goals</button>
+          <button class="ghost" data-act="grades" title="Scores and what you need on what's left (G)">📊 Grades</button>
           <button class="ghost" data-act="phone" title="Send events + reminders to your iPhone">📲 Phone</button>
           <button class="ghost" data-act="courses">Courses</button>
           <button class="ghost" data-act="avail">Free time</button>
           <button class="ghost icon" data-act="settings" title="Settings">⚙</button>
-          <button class="primary" data-act="add" title="Add a deadline, research block or event (N)">+ New</button>
+          <button class="primary" data-act="add" title="Add a deadline, research block or event (N or Q)">+ New</button>
         </div>
       </header>
       <div id="banner"></div>
@@ -70,6 +71,7 @@
 
   <div id="pop" class="pop hidden"></div>
   <div id="modal" class="modal hidden"><div class="modal-card" id="modalCard"></div></div>
+  <div id="focus" class="focus hidden" role="dialog" aria-label="Focus mode"></div>
   <div id="toast" class="toast"></div>
   <div id="reminders"></div>
   <canvas id="fx"></canvas>

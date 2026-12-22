@@ -1,0 +1,218 @@
+//! Desktop-only pieces: the tray icon, starting with the computer, and automatic backup files.
+use std::{
+  fs,
+  path::{Path, PathBuf},
+  sync::atomic::{AtomicBool, Ordering},
+};
+use tauri::{
+  menu::{Menu, MenuItem},
+  tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+  AppHandle, Builder, Emitter, Manager, State, WindowEvent, Wry,
+};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+
+const KEEP_DAILY: usize = 14;
+const KEEP_EXTRA: usize = 10;
+
+/// Should closing the window keep Studyscape running in the tray?
+struct KeepRunning(AtomicBool);
+
+pub fn show(app: &AppHandle) {
+  if let Some(w) = app.get_webview_window("main") {
+    let _ = w.show();
+    let _ = w.unminimize();
+    let _ = w.set_focus();
+  }
+}
+
+pub fn window_visible(app: &AppHandle) -> bool {
+  app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false))
+}
+
+pub fn add(builder: Builder<Wry>) -> Builder<Wry> {
+  builder
+    // must be first: opening Studyscape again brings back the copy that's already running
+    .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+    .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
+    .manage(KeepRunning(AtomicBool::new(true)))
+    .invoke_handler(tauri::generate_handler![
+      set_tray, get_autostart, set_autostart, save_backup, list_backups, read_backup, open_backups
+    ])
+    .on_window_event(|window, event| {
+      if let WindowEvent::CloseRequested { api, .. } = event {
+        let app = window.app_handle();
+        // only hide if there's a tray icon to come back from
+        if app.state::<KeepRunning>().0.load(Ordering::Relaxed) && app.tray_by_id("main").is_some() {
+          api.prevent_close();
+          let _ = window.hide();
+          let _ = app.emit("to-tray", ());
+        }
+      }
+    })
+}
+
+pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
+  let handle = app.handle().clone();
+  let tray = make_tray(&handle);
+  if let Err(e) = &tray {
+    log::warn!("no tray icon: {e}");
+  }
+  // started with the computer: stay hidden by the clock
+  if tray.is_err() || !std::env::args().any(|a| a == "--hidden") {
+    show(&handle);
+  }
+  Ok(())
+}
+
+fn make_tray(app: &AppHandle) -> tauri::Result<()> {
+  let open = MenuItem::with_id(app, "open", "Open Studyscape", true, None::<&str>)?;
+  let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+  let mut tray = TrayIconBuilder::with_id("main")
+    .tooltip("Studyscape")
+    .menu(&Menu::with_items(app, &[&open, &quit])?)
+    .show_menu_on_left_click(false)
+    .on_menu_event(|app, e| match e.id().as_ref() {
+      "open" => show(app),
+      "quit" => app.exit(0),
+      _ => {}
+    })
+    .on_tray_icon_event(|tray, e| {
+      if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+        show(tray.app_handle());
+      }
+    });
+  if let Some(icon) = app.default_window_icon() {
+    tray = tray.icon(icon.clone());
+  }
+  tray.build(app)?;
+  Ok(())
+}
+
+#[tauri::command]
+fn set_tray(on: bool, keep: State<KeepRunning>) {
+  keep.0.store(on, Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn get_autostart(app: AppHandle) -> bool {
+  app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+fn set_autostart(app: AppHandle, on: bool) -> Result<bool, String> {
+  let auto = app.autolaunch();
+  if on != auto.is_enabled().unwrap_or(false) {
+    if on { auto.enable() } else { auto.disable() }.map_err(|e| e.to_string())?;
+  }
+  auto.is_enabled().map_err(|e| e.to_string())
+}
+
+/* ---------- backups ---------- */
+
+/// Documents\Studyscape Backups, or the app's own data folder if Documents can't be written to.
+fn backup_dir(app: &AppHandle) -> Result<PathBuf, String> {
+  let paths = app.path();
+  let options = [paths.document_dir().map(|d| d.join("Studyscape Backups")), paths.app_data_dir().map(|d| d.join("backups"))];
+  let mut problem = String::from("no folder available");
+  for dir in options.into_iter().flatten() {
+    let probe = dir.join(".write-test");
+    match fs::create_dir_all(&dir).and_then(|_| fs::write(&probe, b"ok")) {
+      Ok(()) => {
+        let _ = fs::remove_file(probe);
+        return Ok(dir);
+      }
+      Err(e) => problem = e.to_string(),
+    }
+  }
+  Err(problem)
+}
+
+/// studyscape-2026-12-21.json (daily) or studyscape-2026-12-21-224501-before-erase.json (extra copy)
+fn is_backup_name(name: &str) -> bool {
+  name.len() < 80
+    && name.starts_with("studyscape-")
+    && name.ends_with(".json")
+    && name.trim_end_matches(".json").chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+fn is_extra(name: &str) -> bool {
+  name.contains("-before-")
+}
+
+/// Newest first (the date is in the name).
+fn names(dir: &Path) -> Vec<String> {
+  let mut out: Vec<String> = fs::read_dir(dir)
+    .into_iter()
+    .flatten()
+    .flatten()
+    .filter_map(|e| e.file_name().into_string().ok())
+    .filter(|n| is_backup_name(n))
+    .collect();
+  out.sort_by(|a, b| b.trim_end_matches(".json").cmp(a.trim_end_matches(".json")));
+  out
+}
+
+fn write_backup(dir: &Path, name: &str, contents: &str) -> Result<(), String> {
+  if !is_backup_name(name) {
+    return Err("bad backup name".into());
+  }
+  // write next to it first, so a crash halfway never leaves a broken backup
+  let tmp = dir.join(format!("{name}.tmp"));
+  fs::write(&tmp, contents).and_then(|_| fs::rename(&tmp, dir.join(name))).map_err(|e| e.to_string())?;
+  let (extra, daily): (Vec<_>, Vec<_>) = names(dir).into_iter().partition(|n| is_extra(n));
+  for old in daily.iter().skip(KEEP_DAILY).chain(extra.iter().skip(KEEP_EXTRA)) {
+    let _ = fs::remove_file(dir.join(old));
+  }
+  Ok(())
+}
+
+#[tauri::command]
+fn save_backup(app: AppHandle, name: String, contents: String) -> Result<(), String> {
+  write_backup(&backup_dir(&app)?, &name, &contents)
+}
+
+#[tauri::command]
+fn list_backups(app: AppHandle) -> Result<Vec<String>, String> {
+  Ok(names(&backup_dir(&app)?))
+}
+
+#[tauri::command]
+fn read_backup(app: AppHandle, name: String) -> Result<String, String> {
+  if !is_backup_name(&name) {
+    return Err("bad backup name".into());
+  }
+  fs::read_to_string(backup_dir(&app)?.join(name)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_backups(app: AppHandle) -> Result<(), String> {
+  let dir = backup_dir(&app)?;
+  let opener = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+  std::process::Command::new(opener).arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn keeps_newest_and_rejects_bad_names() {
+    let dir = std::env::temp_dir().join(format!("studyscape-test-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("my-notes.json"), "mine").unwrap();
+    for d in 1..=20 {
+      write_backup(&dir, &format!("studyscape-2026-12-{d:02}.json"), "{}").unwrap();
+    }
+    write_backup(&dir, "studyscape-2026-12-05-101500-before-erase.json", "{}").unwrap();
+    write_backup(&dir, "studyscape-2026-12-20.json", "{\"a\":1}").unwrap(); // same day again: replaced
+    let all = names(&dir);
+    assert_eq!(all.iter().filter(|n| !is_extra(n)).count(), KEEP_DAILY);
+    assert_eq!(all[0], "studyscape-2026-12-20.json");
+    assert!(all.contains(&"studyscape-2026-12-05-101500-before-erase.json".to_string()));
+    assert_eq!(fs::read_to_string(dir.join("studyscape-2026-12-20.json")).unwrap(), "{\"a\":1}");
+    assert!(dir.join("my-notes.json").exists());
+    for bad in ["../studyscape-x.json", "studyscape-..\\x.json", "other.json", "studyscape-1.exe"] {
+      assert!(write_backup(&dir, bad, "").is_err());
+    }
+    fs::remove_dir_all(&dir).unwrap();
+  }
+}

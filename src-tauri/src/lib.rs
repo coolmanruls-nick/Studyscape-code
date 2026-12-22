@@ -1,9 +1,12 @@
 #[cfg(desktop)]
+mod desktop;
+
+#[cfg(desktop)]
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 #[cfg(desktop)]
 use tauri_plugin_updater::UpdaterExt;
 
-/// On launch, ask GitHub if there's a newer Studyscape. If there is, offer to install it.
+/// On launch (and once a day while it runs in the tray), ask GitHub if there's a newer Studyscape. If there is, offer to install it.
 /// Your planner data is stored separately from the program, so updating never touches it.
 #[cfg(desktop)]
 async fn check_for_update(app: tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
@@ -38,11 +41,13 @@ pub fn run() {
   // Windows notifications for reminders (the page calls them through window.__TAURI__.notification)
   let builder = tauri::Builder::default().plugin(tauri_plugin_notification::init());
   #[cfg(desktop)]
-  let builder = builder
+  let builder = desktop::add(builder)
     .plugin(tauri_plugin_updater::Builder::new().build())
     .plugin(tauri_plugin_dialog::init());
   builder
     .setup(|app| {
+      #[cfg(desktop)]
+      desktop::setup(app)?;
       if cfg!(debug_assertions) {
         app.handle().plugin(
           tauri_plugin_log::Builder::default()
@@ -54,10 +59,16 @@ pub fn run() {
       #[cfg(desktop)]
       if !cfg!(debug_assertions) {
         let handle = app.handle().clone();
-        tauri::async_runtime::spawn(async move {
-          if let Err(e) = check_for_update(handle).await {
-            log::warn!("update check skipped: {e}");   // offline etc.: just try again next launch
+        std::thread::spawn(move || loop {
+          // don't pop a question up while Studyscape is hidden in the tray
+          if !desktop::window_visible(&handle) {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            continue;
           }
+          if let Err(e) = tauri::async_runtime::block_on(check_for_update(handle.clone())) {
+            log::warn!("update check skipped: {e}");   // offline etc.: try again tomorrow or next launch
+          }
+          std::thread::sleep(std::time::Duration::from_secs(24 * 3600));
         });
       }
       Ok(())

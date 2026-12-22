@@ -5,6 +5,35 @@ Every GitHub release shows its notes from this file, and so does the "Update ava
 
 <!-- To add notes for the next version: add a "## vX.Y.Z · date" section at the top, then run .\release.ps1 -->
 
+## v1.0.4 · Dec 21, 2026
+
+**Always there for reminders**
+- Closing the window now keeps Studyscape running by the clock, so reminders keep coming. Right-click its icon and choose Quit to close it fully.
+- It can start with your computer, quietly. Turn both on or off in Settings → App.
+
+**Automatic backups**
+- A dated copy of your planner is saved each day you use the app, in Documents\Studyscape Backups. The newest 14 are kept.
+- An extra copy is saved right before you import, erase or restore. Bring any of them back in Settings → Data.
+
+**Smarter planning**
+- **Importance:** set the % of the grade, or Low / Normal / High. Bigger things get the earlier spots.
+- **Milestones:** split big work into steps with their own dates. "Suggest milestones" fills them in for you.
+- **Repeating deadlines:** every week or every 2 weeks, and "Problem Set 5" counts up to 6, 7, 8.
+
+**Faster every day**
+- **Quick add:** type "Bio quiz Friday 10am, 3h study, 5%" and the form fills itself in. Press N or Q.
+- **Focus mode:** a full-screen timer for a study block that ends in the check-in. Reminders that can wait are held until you're done.
+- **Evening wrap-up:** what got done, what moved and what tomorrow looks like. The time is in Settings → Reminders.
+- **Grades:** enter your scores to see your average and what you need on what's left. Press G.
+
+**Fixes**
+- Overlapping free-time windows are no longer counted twice.
+- Switching to Life in the middle of a block keeps the study time you already did.
+- The calendar moves to the new week by itself if it's left open overnight.
+- "Ask me later" is remembered after closing the app.
+- If your saved planner can't be read, nothing is overwritten and you can choose how to get it back.
+- The Up Next card no longer gets squashed when the list below it is long.
+
 ## v1.0.3 · Dec 11, 2026
 
 **Multiple goals per class**

@@ -47,6 +47,16 @@ const tv = v => v === '24:00' ? '00:00' : v;
 const endOf = (start, end) => end === '00:00' && start !== '00:00' ? '24:00' : end;
 const uid = () => Math.random().toString(36).slice(2, 10);
 const todayStr = () => ymd(new Date());
+// free-time windows can overlap (6–9 PM plus 8–10 PM): count the shared part once
+function joinWins(ws) {
+  const out = [];
+  for (const [a, b] of (ws || []).map(w => [toMin(w.start), toMin(w.end)]).filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0])) {
+    const last = out[out.length - 1];
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b); else out.push([a, b]);
+  }
+  return out;
+}
+const winTotal = ws => joinWins(ws).reduce((a, [x, y]) => a + y - x, 0);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 function fmt(m) {
@@ -78,12 +88,14 @@ function demo() {
     { id: 'c4', name: 'Intro to CS', color: '#38bdf8' },
   ];
   const tasks = [
-    { id: uid(), title: 'Lab 6: Recursion', courseId: 'c4', type: 'assignment', due: d(2), dueTime: '23:59', hours: 2, notes: '' },
-    { id: uid(), title: 'Quiz 4: Series', courseId: 'c1', type: 'quiz', due: d(4), dueTime: '10:00', hours: 2.5, notes: 'Ratio + comparison tests' },
-    { id: uid(), title: 'Essay: Silk Road Trade', courseId: 'c3', type: 'assignment', due: d(7), dueTime: '23:59', hours: 6, notes: '1500 words, 5 sources' },
-    { id: uid(), title: 'Midterm 2', courseId: 'c2', type: 'exam', due: d(10), dueTime: '09:00', hours: 8, notes: 'Ch. 7–11, mechanisms!' },
-    { id: uid(), title: 'Project: Text Adventure', courseId: 'c4', type: 'project', due: d(14), dueTime: '23:59', hours: 10, notes: '' },
-    { id: uid(), title: 'Final Exam', courseId: 'c1', type: 'exam', due: d(20), dueTime: '13:00', hours: 12, notes: 'Cumulative' },
+    { id: uid(), title: 'Lab 6: Recursion', courseId: 'c4', type: 'assignment', due: d(2), dueTime: '23:59', hours: 2, weight: 4, notes: '' },
+    { id: uid(), title: 'Quiz 4: Series', courseId: 'c1', type: 'quiz', due: d(4), dueTime: '10:00', hours: 2.5, weight: 5, notes: 'Ratio + comparison tests' },
+    { id: uid(), title: 'Essay: Silk Road Trade', courseId: 'c3', type: 'assignment', due: d(7), dueTime: '23:59', hours: 6, weight: 20, notes: '1500 words, 5 sources' },
+    { id: uid(), title: 'Midterm 2', courseId: 'c2', type: 'exam', due: d(10), dueTime: '09:00', hours: 8, weight: 25, notes: 'Ch. 7–11, mechanisms!' },
+    { id: uid(), title: 'Project: Text Adventure', courseId: 'c4', type: 'project', due: d(14), dueTime: '23:59', hours: 10, weight: 20, notes: '',
+      steps: [{ id: uid(), title: 'Plan the story', due: d(5), hours: 2 }, { id: uid(), title: 'Build it', due: d(10), hours: 5 }, { id: uid(), title: 'Test + submit', due: d(14), hours: 3 }] },
+    { id: uid(), title: 'Final Exam', courseId: 'c1', type: 'exam', due: d(20), dueTime: '13:00', hours: 12, weight: 35, notes: 'Cumulative' },
+    { id: uid(), title: 'Quiz 3: Integrals', courseId: 'c1', type: 'quiz', due: d(-9), dueTime: '10:00', hours: 0.5, weight: 5, score: 84, done: true, autoDone: true, notes: '' },
     { id: 'r1', title: 'Thesis research', courseId: '', type: 'research', due: d(-7), dueTime: '08:00', start: '08:00', end: '09:30', repeat: [2, 4, 6], until: '', hours: 0, notes: 'Lab group project', ov: {},
       flex: true, mins: 90, winStart: '08:00', winEnd: '22:00' },
     { id: uid(), title: 'Soccer practice', courseId: '', type: 'event', due: d(3), dueTime: '17:30', start: '17:30', end: '19:00', repeat: [], until: '', hours: 0, notes: 'Bring cleats', ov: {} },
@@ -124,6 +136,7 @@ function demo() {
       remindDefaults: { deadline: [1440], exam: [4320, 1440], event: [15], research: [10], special: [0] },
       longAfter: 120, longBreak: 30,      // a longer break after 2h of back-to-back study
       digestTime: 480,                    // morning summary at 8:00 AM (0 = off)
+      wrapTime: 1260,                     // evening wrap-up at 9:00 PM (0 = off)
       showClasses: 1,                     // show class blocks on the calendar
       wakeHours: 16,                      // waking hours per day, for the balance bar
       schoolMax: 10,                      // burnout warning: this many hours of school 3 days in a row
@@ -161,9 +174,15 @@ function migrate(s) {
   st.courses = st.courses || []; st.tasks = st.tasks || []; st.log = st.log || []; st.pins = st.pins || []; st.skips = st.skips || []; st.blocked = st.blocked || [];
   return st;
 }
+/* If the saved planner can't be read, loadIssue is set and nothing is written until you pick how to recover,
+   so the sample planner can never replace your real one. */
+let loadIssue = false;
+const GOOD_KEY = STORE + '.good';   // copy of the last save that opened fine
 function load() {
+  const raw = localStorage.getItem(STORE);
+  loadIssue = false;
   try {
-    const s = JSON.parse(localStorage.getItem(STORE));
+    const s = JSON.parse(raw);
     if (s && s.availability) {
       const st = migrate(s);
       st.courses.forEach(c => { c.meetings ||= []; });
@@ -176,23 +195,61 @@ function load() {
       return st;
     }
   } catch { /* fall through */ }
-  return demo();
+  if (raw == null) return demo();
+  loadIssue = true;
+  return blank();
 }
 let state = load();
+if (!loadIssue && !state.demo) { try { localStorage.setItem(GOOD_KEY, JSON.stringify({ at: Date.now(), data: state })); } catch { /* storage full: skip the extra copy */ } }
+// switch to a different planner on purpose (import, restore, start fresh…)
+function adopt(s) {
+  if (loadIssue) { try { localStorage.setItem(STORE + '.damaged', localStorage.getItem(STORE)); } catch { } }
+  loadIssue = false; state = s;
+}
 const save = () => {
   flexCache.clear();
-  localStorage.setItem(STORE, JSON.stringify(state));
+  if (loadIssue) return;
+  const json = JSON.stringify(state);
+  try { localStorage.setItem(STORE, json); }
+  catch { localStorage.removeItem(GOOD_KEY); localStorage.setItem(STORE, json); }   // full: give up the extra copy first
   if (typeof queueSync === 'function') queueSync();   // live phone sync (if connected)
 };
 
 const ui = { mode: 'week', anchor: new Date(), scrolled: false, showDone: false };
-let plan = { sessions: [], risk: {}, overdue: [], longBreaks: [] };
+let plan = { sessions: [], risk: {}, overdue: [], longBreaks: [], late: {} };
 
 const course = id => state.courses.find(c => c.id === id) || { id: '', name: 'General', color: NEUTRAL };
 const task = id => state.tasks.find(t => t.id === id);
 const loggedMin = id => state.log.filter(l => l.taskId === id).reduce((a, l) => a + toMin(l.end) - toMin(l.start), 0);
 const taskTotal = t => Math.round(t.hours * 60);
-const taskProgress = t => t.done ? 1 : clamp(loggedMin(t.id) / Math.max(1, taskTotal(t)), 0, 1);
+const taskProgress = t => t.done ? 1 : clamp(1 - leftMin(t) / Math.max(1, taskTotal(t)), 0, 1);
+
+/* Milestones: a project or assignment can be split into steps, each with its own date and hours. Logged time
+   fills the open steps in date order; ticking a step off remembers how much was logged by then (step.at). */
+const stepsOf = t => isWork(t.type) && t.steps?.length ? t.steps : null;
+const byDue = (a, b) => a.due < b.due ? -1 : a.due > b.due ? 1 : 0;
+const openSteps = t => (stepsOf(t) || []).filter(x => !x.done).sort(byDue);
+function stepsLeft(t, extra = 0) {
+  let pool = Math.max(0, loggedMin(t.id) - Math.max(0, ...stepsOf(t).filter(x => x.done).map(x => x.at || 0))) + extra;
+  return openSteps(t).map(step => {
+    const need = Math.round((step.hours || 0) * 60), used = Math.min(pool, need);
+    pool -= used;
+    return { step, left: need - used };
+  });
+}
+const leftMin = (t, extra = 0) => stepsOf(t) ? stepsLeft(t, extra).reduce((a, x) => a + x.left, 0) : Math.max(0, taskTotal(t) - loggedMin(t.id) - extra);
+const stepNo = (t, step) => `${[...stepsOf(t)].sort(byDue).indexOf(step) + 1}/${t.steps.length}`;
+function addWork(t, mins) {
+  if (!mins) return;
+  const h = v => Math.round((v + mins / 60) * 100) / 100, st = openSteps(t)[0];
+  if (st) st.hours = h(st.hours || 0);
+  t.hours = h(t.hours);
+}
+// how much an item matters: what you picked, or worked out from its % of the grade
+const impFactor = t => t.imp === 'low' ? 0.75 : t.imp === 'high' ? 1.4 : t.imp === 'normal' ? 1
+  : t.weight > 0 ? clamp(0.8 + t.weight / 50, 0.8, 1.5) : 1;
+const impTag = t => `${t.weight > 0 ? `<span class="tag wt" title="Worth ${t.weight}% of the grade">${t.weight}%</span>` : ''}${t.imp === 'high' ? '<span class="tag hi" title="High importance">★ High</span>' : ''}`;
+const notOpenYet = t => !!t.opens && t.opens > todayStr();   // a later copy of a repeating assignment
 const dueAbs = t => dayNum(t.due) * 1440 + toMin(t.dueTime || '23:59');
 
 /* ---------- class meetings & free time ---------- */
@@ -273,7 +330,7 @@ function flexOn(key) {
     ...lifeOn(key),
     ...[...state.log, ...(state.pins || []), ...state.skips].filter(b => b.date === key).map(b => [toMin(b.start), toMin(b.end)]),
   ];
-  const avail = (state.availability[parse(key).getDay()] || []).map(w => [toMin(w.start), toMin(w.end)]);
+  const avail = joinWins(state.availability[parse(key).getDay()]);
   const firstFit = (ivs, need) => ivs.sort((a, b) => a[0] - b[0]).find(([a, b]) => b - a >= need)?.[0];
   for (const t of list) {
     const need = Math.max(15, t.mins || 60), lo = toMin(t.winStart || '08:00'), hi = toMin(t.winEnd || '22:00');
@@ -312,7 +369,7 @@ const lifeOn = key => lifeBlocks(key).map(b => [toMin(b.start), toMin(b.end)]);
 function freeOn(key, extra = []) {
   if (state.blocked.includes(key)) return [];
   const buf = state.settings.classBuffer || 0;
-  const ivs = (state.availability[parse(key).getDay()] || []).map(w => [toMin(w.start), toMin(w.end)]).filter(([a, b]) => b > a);
+  const ivs = joinWins(state.availability[parse(key).getDay()]);
   return subtract(ivs, [
     ...meetingsOn(key).map(x => [x.start - buf, x.end + buf]),
     ...occurrencesOn(key).map(o => [o.start, o.end]),
@@ -381,12 +438,19 @@ function schedule() {
   const jobs = [];
   for (const t of state.tasks) {
     if (t.done || !isDeadline(t)) continue;
-    const rem = Math.max(0, taskTotal(t) - loggedMin(t.id) - (pinnedMin[t.id] || 0));
+    const rem = leftMin(t, pinnedMin[t.id] || 0);
     const hard = dueAbs(t);
     if (hard <= now) { overdue.push(t.id); continue; }
     if (rem <= 0) continue;
     const soft = Math.min(hard, (dayNum(t.due) - S.bufferDays) * 1440 + 1440);
-    jobs.push({ t, rem, hard, soft, perDay: {} });
+    const base = { t, hard, soft, opens: t.opens ? dayNum(t.opens) * 1440 : 0, imp: impFactor(t), perDay: {} };
+    if (!stepsOf(t)) { jobs.push({ ...base, rem }); continue; }
+    // milestones are worked on in order, each aiming to be done by its own date
+    let prev = null;
+    for (const { step, left } of stepsLeft(t, pinnedMin[t.id] || 0)) {
+      if (left <= 0) continue;
+      jobs.push(prev = { ...base, step, rem: left, after: prev, aim: Math.min(soft, dayNum(step.due) * 1440 + 1440) });
+    }
   }
 
   // occupied time: completed sessions, pinned sessions + slots you said you can't make
@@ -436,12 +500,15 @@ function schedule() {
       for (const j of jobs) {
         if (j.rem <= 0) continue;
         if (t + Math.min(j.rem, MIN_SESSION) > j.hard) continue;
-        const target = t < j.soft ? j.soft : j.hard;
+        if (t < j.opens || j.after?.rem > 0) continue;      // not handed out yet / an earlier milestone comes first
+        const aim = j.aim ?? j.soft, target = t < aim ? aim : t < j.soft ? j.soft : j.hard;
         let score = j.rem / Math.max(cap(t, target), 1);
         if (t >= j.soft) score += 1;                       // past the buffer: urgent
+        else if (t >= aim) score += 0.3;                   // milestone date slipped: catch up
         const today_n = j.perDay[dn] || 0;
         if (today_n >= 2 && score < 0.9) continue;          // don't grind one subject all night
         if (today_n >= 1 && score < 0.9) score *= 0.35;     // prefer variety
+        score *= score < 0.9 ? j.imp : 1 + (j.imp - 1) / 4; // important work goes first, but never at the cost of a close deadline
         if (score > bestScore + 1e-9 || (best && Math.abs(score - bestScore) < 1e-9 && j.hard < best.hard)) {
           best = j; bestScore = score;
         }
@@ -454,7 +521,7 @@ function schedule() {
       else if (remRounded - len < MIN_SESSION && remRounded <= room) len = remRounded; // absorb a tiny leftover
       else if (best.rem - len > 0 && best.rem - len < MIN_SESSION && len - MIN_SESSION >= MIN_SESSION) len -= MIN_SESSION; // leave a usable chunk
       const sMin = t - dn * 1440;
-      sessions.push({ id: `${best.t.id}@${t}`, taskId: best.t.id, abs: t, date: ymd(fromDayNum(dn)), start: sMin, end: sMin + len });
+      sessions.push({ id: `${best.t.id}@${t}`, taskId: best.t.id, abs: t, date: ymd(fromDayNum(dn)), start: sMin, end: sMin + len, step: best.step?.id });
       best.rem -= len;
       best.perDay[dn] = (best.perDay[dn] || 0) + 1;
       runMin += len; lastEnd = t + len;
@@ -464,13 +531,19 @@ function schedule() {
 
   // name the sessions so each one has a clear purpose
   sessions.sort((a, b) => a.abs - b.abs);
-  const byTask = {};
+  const byTask = {}, late = {};
   for (const s of sessions) (byTask[s.taskId] ||= []).push(s);
   for (const [id, list] of Object.entries(byTask)) {
     const tk = task(id), n = list.length;
     list.forEach((s, i) => {
       const last = i === n - 1, part = n > 1 ? ` · ${i + 1}/${n}` : '';
       s.final = last;
+      const st = stepsOf(tk) && (tk.steps.find(x => x.id === s.step) || openSteps(tk)[0]);
+      if (st) {
+        s.label = `Step ${stepNo(tk, st)}: ${st.title}`;
+        if (s.step && s.abs + s.end - s.start > dayNum(st.due) * 1440 + 1440) late[id] ||= st.title;
+        return;
+      }
       if (tk.type === 'exam') s.label = last ? 'Practice test + final review' : (i === n - 2 && n > 2 ? 'Active recall + weak spots' + part : 'Review' + part);
       else if (tk.type === 'quiz') s.label = last ? 'Self-quiz' : 'Quiz prep' + part;
       else s.label = last ? 'Finish + submit' : (i === 0 ? 'Kick-off: outline & plan' + part : 'Work session' + part);
@@ -478,8 +551,8 @@ function schedule() {
   }
 
   const risk = {};
-  for (const j of jobs) if (j.rem > 0) risk[j.t.id] = j.rem;
-  return { sessions, risk, overdue, longBreaks };
+  for (const j of jobs) if (j.rem > 0) risk[j.t.id] = (risk[j.t.id] || 0) + j.rem;
+  return { sessions, risk, overdue, longBreaks, late };
 }
 
 /* ---------- "Right now" mode ---------- */
@@ -513,14 +586,20 @@ function startLife(mins, label, kind = 'life') {
     const lastFree = Math.max(0, ...(state.availability[new Date().getDay()] || []).map(w => toMin(w.end)));
     end = lastFree > m + 30 ? lastFree : 1439;
   } else end = Math.min(1439, start + Number(mins));
+  // in the middle of a study block: count the part you already did
+  const live = plan.sessions.find(x => x.date === key && x.start < start && m < x.end);
+  const did = live && start - live.start >= 5 ? start - live.start : 0;
+  if (did) state.log.push({ id: uid(), taskId: live.taskId, date: key, start: hm(live.start), end: hm(start) });
   const cur = activeLife();
   if (cur) { cur.end = hm(start); if (toMin(cur.end) - toMin(cur.start) < 5) state.life = state.life.filter(b => b !== cur); }
   const moved = plan.sessions.filter(x => x.date === key && x.start < end && start < x.end && x.abs + (x.end - x.start) > nowAbs()).length;
+  for (const x of plan.sessions) if (x.date === key && x.start < end && start < x.end && x.end > m) noteMoved(x.taskId, key, Math.max(x.start, x === live ? start : 0), x.end);
   (state.life ||= []).push({ id: uid(), date: key, start: hm(start), end: hm(end), label: kind === 'off' ? 'Done for today' : label || 'Life', kind });
   state.pins = (state.pins || []).filter(p => !(p.date === key && toMin(p.start) < end && start < toMin(p.end)));
   save(); hidePop(); render();
-  toast(kind === 'off' ? `🌙 Done for today. ${moved ? `${moved} study session${moved > 1 ? 's' : ''} moved to other days.` : 'Rest up.'}`
-    : `🏠 ${label || 'Life'} until ${fmt(end)}.${moved ? ` ${moved} study session${moved > 1 ? 's' : ''} moved out of the way.` : ''} Study reminders are paused.`);
+  const kept = did ? ` Logged the ${dur(did)} you already did.` : '';
+  toast(kind === 'off' ? `🌙 Done for today.${kept} ${moved ? `${moved} study session${moved > 1 ? 's' : ''} moved to other days.` : 'Rest up.'}`
+    : `🏠 ${label || 'Life'} until ${fmt(end)}.${moved ? ` ${moved} study session${moved > 1 ? 's' : ''} moved out of the way.` : ''} Study reminders are paused.${kept}`);
 }
 
 /* ---------- school vs life balance ---------- */
@@ -552,6 +631,16 @@ function weekBalance(ws) {
    ========================================================= */
 function render() {
   flexCache.clear();
+  // left open past midnight: if you were looking at the current week/month, stay on the current one
+  const today = todayStr();
+  if (ui.day && ui.day !== today) {
+    const was = parse(ui.day), a = ui.anchor;
+    if (ui.mode === 'week' ? weekKey(a) === weekKey(was) : a.getMonth() === was.getMonth() && a.getFullYear() === was.getFullYear()) {
+      if (weekKey(was) !== weekKey(new Date())) ui.scrolled = false;
+      ui.anchor = new Date();
+    }
+  }
+  ui.day = today;
   if (settleTests()) save();
   plan = schedule();
   if (lockStartedBlocks()) { save(); plan = schedule(); }
@@ -566,12 +655,14 @@ function render() {
   renderStats();
   if (ui.mode === 'week') renderWeek(); else renderMonth();
   renderCheckin();
+  if (focus) drawFocus();
 }
 
 function renderBanner() {
   const el = $('#banner');
+  if (loadIssue) { el.innerHTML = recoverBanner(); return; }
   const riskIds = Object.keys(plan.risk);
-  let html = '';
+  let html = desktopBanner();
   // Saturday (for the coming week) or the start of the week: one screen to plan it
   const pw = planWeekKey();
   if (!state.weekPlanned?.[pw] && !state.goalsDismissed?.[pw] && (state.courses.length || state.tasks.length)) {
@@ -583,7 +674,7 @@ function renderBanner() {
   // backup nudge after 30 days (an online backup through phone sync counts)
   const onlineBackup = sync.opts?.backup && sync.lastSync && Date.now() - sync.lastSync < 3 * 864e5;
   const since = Math.floor((Date.now() - (state.lastBackup || state.created || Date.now())) / 864e5);
-  if (!state.demo && state.tasks.length && !onlineBackup && since >= 30 && !(state.backupSnooze > Date.now())) {
+  if (!state.demo && state.tasks.length && !onlineBackup && !recentAutoBackup() && since >= 30 && !(state.backupSnooze > Date.now())) {
     html += `<div class="banner"><span>💾 ${state.lastBackup ? `It's been ${since} days since your last backup.` : `You haven't backed up your planner yet.`} Save a copy in case this browser gets cleared.</span><span class="grow"></span>
       <button class="ghost sm" data-act="snoozeBackup">In a week</button><button class="primary sm" data-act="export">⬇ Export backup</button></div>`;
   }
@@ -641,7 +732,8 @@ function renderNext() {
     <div class="count">${live ? dur(delta) : countdown(delta)}<small>${live ? 'left in session' : ''}</small></div>
     <div class="sub sm">${s.date === todayStr() ? 'Today' : prettyDate(s.date)} · ${fmt(s.start)} – ${fmt(s.end)}</div>
     <div class="bar" title="${pct}% of ${tk.title} done"><i style="width:${pct}%"></i></div>
-    <div class="row"><button class="primary" data-act="doneS" data-id="${s.id}">✓ Mark done</button>
+    <div class="row"><button class="primary" data-act="focusS" data-id="${s.id}" title="A quiet full-screen timer for this block">${live ? '▶ Focus' : '▶ Start now'}</button>
+      <button class="ghost" data-act="doneS" data-id="${s.id}">✓ Mark done</button>
       ${isTest(tk.type) ? '' : `<button class="ghost" data-act="finishS" data-id="${s.id}" title="The whole thing is finished: clears its other blocks">🎉 Finished it</button>`}
       <button class="ghost" data-act="pushOpen" data-id="${s.id}" title="Something came up? Move it later">⏩ Push</button>
       <button class="ghost" data-act="skipS" data-id="${s.id}">Can't make it</button></div>`;
@@ -657,6 +749,7 @@ function countdown(m) {
 function renderToday() {
   const key = todayStr(), d = new Date();
   $('#todayDate').textContent = `${DOW_LONG[d.getDay()]}, ${MON[d.getMonth()]} ${d.getDate()}`;
+  $('#wrapBtn').classList.toggle('hidden', d.getHours() < 17);
   const classes = [...(state.settings.showClasses === 0 ? [] : meetingsOn(key)), ...occurrencesOn(key).map(o => ({ occ: o, start: o.start, end: o.end })),
     ...lifeBlocks(key).map(b => ({ life: b, start: toMin(b.start), end: toMin(b.end) }))];
   const items = [
@@ -674,6 +767,9 @@ function renderToday() {
       <div class="sw"></div><div class="tt"><b>${TYPES[t.type].icon} ${esc(t.title)}</b><span>${isTest(t.type) ? `${TYPES[t.type].label} at` : 'Due'} ${fmt(dm)} · ${esc(c.name)}</span></div>
       <div class="ck">${t.done ? '✓' : ''}</div></div>`;
   });
+  for (const { t, step } of stepsOn(key)) dues.push(`<div class="ti ${step.done ? 'done' : ''}" style="--c:${course(t.courseId).color}" data-task="${t.id}">
+      <div class="sw"></div><div class="tt"><b>◇ ${esc(step.title)}</b><span>Milestone · ${esc(t.title)}</span></div>
+      <div class="ck">${step.done ? '✓' : ''}</div></div>`);
   const dueRows = dues.length ? `<div class="tsec"><div class="tsec-h">⏳ Due today<span>${dues.length}</span></div>${dues.join('')}</div>` : '';
   if (!items.length && !classes.length && !specials.length && !dues.length) {
     $('#todayList').innerHTML = `<div class="empty">${state.blocked.includes(key) ? 'Day off. Rest up 🌙' : 'No classes or study sessions today.'}</div>`;
@@ -749,12 +845,14 @@ function urgencyLabel(t) {
 
 function renderDeadlines() {
   const now = nowAbs();
-  const active = state.tasks.filter(t => !t.done && isDeadline(t)).sort((a, b) => dueAbs(a) - dueAbs(b));
+  const open = state.tasks.filter(t => !t.done && isDeadline(t)).sort((a, b) => dueAbs(a) - dueAbs(b));
+  // later copies of repeating assignments stay folded until the one before them is due
+  const active = open.filter(t => !notOpenYet(t)), later = open.filter(notOpenYet);
   const allDone = state.tasks.filter(t => t.done && isDeadline(t));
   // finished more than 2 weeks ago: folded into "archived" so the list stays short
   const cut = ymd(addDays(new Date(), -14));
   const done = allDone.filter(t => t.due >= cut), archived = allDone.filter(t => t.due < cut).sort((a, b) => dueAbs(b) - dueAbs(a));
-  if (!active.length && !allDone.length) {
+  if (!open.length && !allDone.length) {
     $('#deadlines').innerHTML = `<div class="empty">No deadlines yet. Add an assignment, quiz or exam.</div>`;
     return;
   }
@@ -770,10 +868,12 @@ function renderDeadlines() {
       : plan.risk[t.id] ? `<span class="tag risk" title="Not enough free time before this is due">${dur(plan.risk[t.id])} short</span>` : '';
     const u = urgency(t), lab = urgencyLabel(t);
     return `<div class="dli u-${u}" data-task="${t.id}">${ring(p, c.color, Math.round(p * 100) + '%')}
-      <div class="info">${lab ? `<i class="upill">${lab}</i>` : ''}<b>${TYPES[t.type].icon} ${esc(t.title)}</b><span>${esc(c.name)} · ${TYPES[t.type].label}${tag}</span></div>
+      <div class="info">${lab ? `<i class="upill">${lab}</i>` : ''}<b>${TYPES[t.type].icon} ${esc(t.title)}</b><span>${esc(c.name)} · ${TYPES[t.type].label}${t.series ? ' ↻' : ''}${tag}${impTag(t)}</span>${stepLine(t)}</div>
       <div class="when"><b class="${cls}">${big}</b>${DOW[parse(t.due).getDay()]} ${fmt(toMin(t.dueTime))}</div></div>`;
   };
   $('#deadlines').innerHTML = (active.map(row).join('') || `<div class="empty">Everything's done. Nice work!</div>`)
+    + (later.length ? `<div class="donecount" data-act="toggleLater">${ui.showLater ? '▾' : '▸'} ↻ ${later.length} repeating later</div>` : '')
+    + (ui.showLater ? later.map(row).join('') : '')
     + (done.length ? `<div class="donecount" data-act="toggleShowDone">${ui.showDone ? '▾' : '▸'} ${done.length} completed</div>` : '')
     + (ui.showDone ? done.map(row).join('') : '')
     + (archived.length ? `<div class="donecount" data-act="toggleArchived">${ui.showArchived ? '▾' : '▸'} 🗄 ${archived.length} archived (done 2+ weeks ago)</div>` : '')
@@ -878,7 +978,7 @@ function renderWeek() {
   const allday = days.map(d => {
     const key = ymd(d);
     const unfit = flexOn(key).unfit.map(t => `<div class="chip unfit" style="--c:#ff5d7a" data-task="${t.id}" title="Not enough open time between ${fmt(toMin(t.winStart))} and ${fmt(toMin(t.winEnd))} for ${dur(t.mins)} of ${esc(t.title)}">⚠ No room: ${esc(t.title)}</div>`);
-    return `<div class="ad">${specialsOn(key).map(specialChip).join('')}${state.tasks.filter(t => t.due === key && isDeadline(t)).map(t => chip(t)).join('')}${unfit.join('')}</div>`;
+    return `<div class="ad">${specialsOn(key).map(specialChip).join('')}${state.tasks.filter(t => t.due === key && isDeadline(t)).map(t => chip(t)).join('')}${stepChips(key).join('')}${unfit.join('')}</div>`;
   }).join('');
 
   let times = '';
@@ -1069,6 +1169,7 @@ function renderMonth() {
     const dues = [
       ...specialsOn(key).map(specialChip),
       ...state.tasks.filter(t => t.due === key && isDeadline(t)).map(chip),
+      ...stepChips(key),
       ...occurrencesOn(key).filter(o => o.t.type === 'event').map(o => `<div class="chip" style="--c:${o.t.courseId ? course(o.t.courseId).color : TYPES.event.color}" data-task="${o.t.id}">
         <span class="ic">${TYPES.event.icon}</span>${fmt(o.start)} ${esc(o.t.title)}</div>`),
     ];
@@ -1153,7 +1254,7 @@ function showPop(target) {
     html = `<div class="ci-body">${checkinHtml(p)}</div>`;
   } else if (target.dataset.sid) {
     const s = plan.sessions.find(x => x.id === target.dataset.sid); if (!s) return;
-    const t = task(s.taskId), c = course(t.courseId), left = Math.max(0, taskTotal(t) - loggedMin(t.id));
+    const t = task(s.taskId), c = course(t.courseId), left = leftMin(t);
     color = c.color;
     html = `<div class="ph"><i></i>${esc(c.name)} · ${TYPES[t.type].label}${s.pinned ? ' · 📌 pinned' : ''}</div><h4>${esc(t.title)}</h4>
       <p>${esc(s.label)}</p>
@@ -1166,8 +1267,10 @@ function showPop(target) {
       ${pushHtml('sid', s.id, s.date, s.start, s.end)}
       ${swapHtml(s)}
       <div class="pa"><button class="primary" data-act="doneS" data-id="${s.id}">✓ Done</button>
+        <button class="ghost" data-act="focusS" data-id="${s.id}">▶ Focus</button>
         <button class="ghost" data-act="pushToggle">⏩ Push ahead</button>
         <button class="ghost" data-act="swapToggle">🔄 Switch</button>
+        ${openSteps(t).length ? `<button class="ghost" data-act="stepS" data-id="${s.id}" title="Ticks off this milestone and moves on to the next one">◇ Finished “${esc(openSteps(t)[0].title)}”</button>` : ''}
         ${isTest(t.type) ? '' : `<button class="ghost" data-act="finishS" data-id="${s.id}" title="Marks the whole ${TYPES[t.type].label.toLowerCase()} complete and clears its other blocks">🎉 Finished it</button>`}
         <button class="ghost" data-act="skipS" data-id="${s.id}">Can't make it</button>
         ${s.pinned ? `<button class="ghost" data-act="unpin" data-id="${s.id}">Unpin</button>` : ''}
@@ -1218,7 +1321,7 @@ function openModal(html, wide) {
   card.innerHTML = html;
   $('#modal').classList.remove('hidden');
   hidePop();
-  setTimeout(() => card.querySelector('input[autofocus], input[type=text]')?.focus({ preventScroll: true }), 30);
+  setTimeout(() => card.querySelector('#quickAdd, input[autofocus], input[type=text]')?.focus({ preventScroll: true }), 30);
 }
 const closeModal = () => { $('#modal').classList.add('hidden'); render(); };
 
@@ -1243,6 +1346,8 @@ function taskModal(id, preset) {
     <h2>${ex ? `Edit ${TYPES[t.type].label.toLowerCase()}` : 'Add to your calendar'}</h2>
     <p class="lead" id="typeLead"></p>
     <form id="taskForm" data-id="${ex ? ex.id : ''}">
+      ${ex ? '' : `<label class="qa">⚡ Quick add<input type="text" id="quickAdd" autocomplete="off" placeholder="Bio quiz Friday 10am, 3h study, 5%">
+        <span class="hint" id="qaHint">Type it in one line and the form fills itself in. Press Enter to add. Add "every week" to repeat it.</span></label>`}
       <div class="types">${Object.entries(TYPES).map(([k, v]) => `<label><input type="radio" name="type" value="${k}" ${t.type === k ? 'checked' : ''}><span><em>${v.icon}</em>${v.label}</span></label>`).join('')}</div>
       <div style="height:14px"></div>
       <label>What is it?<input type="text" name="title" required autofocus value="${esc(t.title)}"></label>
@@ -1277,11 +1382,26 @@ function taskModal(id, preset) {
           <span class="unit">hours total</span><span class="grow"></span>
           ${[1, 2, 3, 5, 8, 12].map(h => `<button type="button" class="ghost sm" data-wh="${h}">${h}h</button>`).join('')}</div>
         <span class="hint">${ex && done ? `You've logged ${dur(done)} so far. ` : ''}How long you expect it to take overall. I'll split it into work sessions in your free time. Enter 0 to just track the due date.</span></div>
+      <div class="fld" id="stepsFld">Milestones
+        <div id="stepRows"></div>
+        <div class="workrow"><button type="button" class="ghost sm" data-st="add">+ Add milestone</button><button type="button" class="ghost sm" data-st="suggest">✨ Suggest milestones</button></div>
+        <span class="hint">Optional. Split big work into steps with their own dates. The planner does them in order and aims to finish each one by its date.</span></div>
+      <div class="fld dlOnly">How much does it matter?
+        <div class="workrow"><input type="number" name="weight" min="0" max="100" step="0.5" value="${t.weight ?? ''}" placeholder="–"><span class="unit">% of grade</span>
+          <div class="seg" id="impSeg">${[['', 'Auto'], ['low', 'Low'], ['normal', 'Normal'], ['high', 'High']].map(([k, l]) => `<button type="button" data-imp="${k}" class="${(t.imp || '') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+          ${ex ? `<span class="unit">score</span><input type="text" name="score" class="scorein" value="${t.score ?? ''}" placeholder="88 or 42/50">` : ''}</div>
+        <span class="hint">More important work gets the earlier spots in your free time. Auto goes by the % of the grade.</span></div>
+      ${ex?.series ? `<label class="chk dlOnly"><input type="checkbox" name="applyLater"><span><b>↻ Change the later ones too</b><small>${laterInSeries(ex).length} more of this repeat after it</small></span></label>`
+        : `<div class="fld dlOnly">Repeats
+        <div class="workrow"><select name="every"><option value="0">Just once</option><option value="1">Every week</option><option value="2">Every 2 weeks</option></select>
+          <span class="unit repUntil">until</span><input type="date" name="seriesUntil" class="repUntil"></div>
+        <span class="hint repUntil">Each one is planned only after the one before it is due. A number at the end of the title counts up, like Problem Set 5, 6, 7.</span></div>`}
       <div class="fld">Remind me <span class="hint">Tap to pick one or more. Alerts pop up on your laptop and go to your iPhone via 📲 Phone.</span>
         <div class="days remchips" id="remChips" style="--c:#22d3ee"></div></div>
       <label>Notes<textarea name="notes" placeholder="Chapters, topics, requirements, where to be…">${esc(t.notes || '')}</textarea></label>
       <div class="actions">
         ${ex ? `<button type="button" class="ghost danger" data-act="delTask" data-task="${ex.id}">Delete</button>
+                ${ex.series && laterInSeries(ex).length ? `<button type="button" class="ghost danger" data-act="delSeries" data-task="${ex.id}">Delete this + later ones</button>` : ''}
                 ${isDeadline(ex) && (!isTest(ex.type) || (ex.done && !ex.autoDone)) ? `<button type="button" class="ghost" data-act="toggleDone" data-task="${ex.id}">${ex.done ? 'Reopen' : '✓ Mark complete'}</button>` : ''}` : ''}
         <span class="grow"></span>
         <button type="button" class="ghost" data-act="close">Cancel</button>
@@ -1290,6 +1410,38 @@ function taskModal(id, preset) {
     </form>`);
   const f = $('#taskForm');
   let touched = !!ex;
+  // milestones being edited (saved with the form)
+  f.steps = (t.steps || []).map(x => ({ ...x }));
+  const syncSteps = () => {
+    const has = f.steps.length > 0;
+    if (has) f.workHours.value = Math.round(f.steps.reduce((a, x) => a + (Number(x.hours) || 0), 0) * 100) / 100;
+    f.workHours.readOnly = has;
+    $$('[data-wh]', f).forEach(b => { b.disabled = has; });
+  };
+  const drawSteps = () => {
+    $('#stepRows').innerHTML = f.steps.map((x, i) => `<div class="steprow ${x.done ? 'done' : ''}" data-i="${i}">
+      <input type="checkbox" data-sk="done" ${x.done ? 'checked' : ''} title="Done">
+      <input type="text" data-sk="title" value="${esc(x.title)}" placeholder="e.g. First draft">
+      <input type="date" data-sk="due" value="${x.due}"><input type="number" data-sk="hours" min="0" max="100" step="0.5" value="${x.hours}" title="Hours"><span class="unit">h</span>
+      <button type="button" class="x" data-st="del" title="Remove">✕</button></div>`).join('');
+    syncSteps();
+  };
+  $('#stepRows').addEventListener('input', e => {
+    const x = f.steps[Number(e.target.closest('.steprow')?.dataset.i)], k = e.target.dataset.sk; if (!x || !k) return;
+    x[k] = k === 'done' ? e.target.checked : k === 'hours' ? Number(e.target.value) || 0 : e.target.value;
+    if (k === 'done') e.target.closest('.steprow').classList.toggle('done', x.done);
+    syncSteps();
+  });
+  const syncRepeat = () => {
+    if (!f.every) return;
+    const on = f.every.value !== '0';
+    $$('.repUntil', f).forEach(el => el.classList.toggle('hidden', !on));
+    if (on && !f.seriesUntil.value) {
+      const end = course(f.courseId.value).termEnd;
+      f.seriesUntil.value = end && end > f.due.value ? end : ymd(addDays(parse(f.due.value || todayStr()), 84));
+    }
+  };
+  f.every?.addEventListener('change', syncRepeat); syncRepeat();
   let rem = new Set(remindOf(t)), remCat = remKey(t.type);
   f.dataset.lastType = t.type;
   let timing = ex && ex.type === 'research' && !ex.flex ? 'fixed' : 'flex';
@@ -1322,6 +1474,7 @@ function taskModal(id, preset) {
       : 'Shows at the top of the day and gets a time slot in the calendar. Study sessions plan around it.';
     $('#studyFld').classList.toggle('hidden', work || timed);
     $('#workFld').classList.toggle('hidden', !work);
+    $('#stepsFld').classList.toggle('hidden', !work);
     const flex = type === 'research' && timing === 'flex';
     $$('.dlOnly', f).forEach(el => el.classList.toggle('hidden', timed));
     $$('.tmOnly', f).forEach(el => el.classList.toggle('hidden', !timed));
@@ -1337,13 +1490,46 @@ function taskModal(id, preset) {
     $('#dateLbl').textContent = sp ? (f.thru.value ? 'First day' : 'Date') : timed ? 'Date (first day if repeating)' : isTest(type) ? `${TYPES[type].label} date` : 'Due date';
     if (!ex) $('#saveBtn').textContent = timed ? 'Add to calendar' : 'Add to plan';
   };
-  syncType();
+  syncType(); drawSteps();
+  $('#quickAdd')?.addEventListener('input', e => {
+    const q = parseQuick(e.target.value);
+    $('#qaHint').textContent = q ? q.summary : 'Type it in one line and the form fills itself in. Press Enter to add. Add "every week" to repeat it.';
+    if (!q) return;
+    f.querySelector(`input[name=type][value=${q.type}]`).checked = true;
+    dateTouched = true; touched = true;
+    if (q.type === 'research') timing = q.start ? 'fixed' : 'flex';
+    if (q.type === 'special') spMode = q.start ? 'timed' : 'allday';
+    syncType();
+    f.title.value = q.title; f.courseId.value = q.courseId; f.due.value = q.due;
+    f.dueTime.value = q.time; f.start.value = q.start || '14:00'; f.end.value = tv(q.end || '15:00');
+    f.hours.value = f.workHours.value = q.hours; $('#hrsOut').textContent = f.hours.value + 'h';
+    if (q.type === 'research' && q.studied) f.flexHours.value = q.hours;
+    f.weight.value = q.weight ?? '';
+    $$('#impSeg button').forEach(b => b.classList.toggle('on', b.dataset.imp === q.imp));
+    f.every.value = q.repeat ? String(q.every) : '0'; syncRepeat();
+    $$('#repDays button').forEach(b => b.classList.toggle('on', q.repeat && Number(b.dataset.rd) === parse(q.due).getDay()));
+    syncSteps();
+  });
   f.thru.addEventListener('input', syncType);
   f.hours.addEventListener('input', () => { touched = true; $('#hrsOut').textContent = f.hours.value + 'h'; });
   f.workHours.addEventListener('input', () => { touched = true; });
   f.addEventListener('click', e => {
     const b = e.target.closest('[data-wh]');
-    if (b) { f.workHours.value = b.dataset.wh; touched = true; }
+    if (b && !b.disabled) { f.workHours.value = b.dataset.wh; touched = true; }
+    const im = e.target.closest('[data-imp]');
+    if (im) $$('#impSeg button').forEach(x => x.classList.toggle('on', x === im));
+    const st = e.target.closest('[data-st]');
+    if (st) {
+      touched = true;
+      if (st.dataset.st === 'del') f.steps.splice(Number(st.closest('.steprow').dataset.i), 1);
+      else if (st.dataset.st === 'add') f.steps.push({ id: uid(), title: '', due: f.due.value, hours: f.steps.length ? 1 : Number(f.workHours.value) || 1 });
+      else {
+        if (f.steps.length && !confirm('Replace the milestones you have with suggested ones?')) return;
+        f.steps = suggestSteps(f.querySelector('input[name=type]:checked').value, f.title.value, f.due.value, Number(f.workHours.value) || 3);
+      }
+      drawSteps();
+      if (st.dataset.st === 'add') $$('#stepRows [data-sk=title]').pop()?.focus();
+    }
     const rd = e.target.closest('[data-rd]');
     if (rd) rd.classList.toggle('on');
     const tm = e.target.closest('[data-timing]');
@@ -1554,6 +1740,7 @@ function endTermModal() {
 function doEndTerm() {
   const ids = new Set($$('[data-et]').filter(x => x.checked).map(x => x.dataset.et));
   const name = $('#etName').value.trim() || 'Past term';
+  safetyCopy('term');
   actions.export();
   const tasks = state.tasks.filter(t => ids.has(t.courseId) || (!t.courseId && t.done && isDeadline(t)));
   const tids = new Set(tasks.map(t => t.id));
@@ -1590,9 +1777,9 @@ function availModal() {
       <div class="wins">${ws.map((w, i) => `<div class="win"><input type="time" value="${w.start}" data-i="${i}" data-k="start"><span class="muted">–</span>
         <input type="time" value="${tv(w.end)}" data-i="${i}" data-k="end"><button data-act="delWin" data-dow="${d}" data-i="${i}" title="Remove">✕</button></div>`).join('')}
         <button class="ghost sm" data-act="addWin" data-dow="${d}">+ add time</button>
-        <span class="avtotal">${hrs(ws.reduce((a, w) => a + Math.max(0, toMin(w.end) - toMin(w.start)), 0))}</span></div></div></div>`;
+        <span class="avtotal">${hrs(winTotal(ws))}</span></div></div></div>`;
   }).join('');
-  const total = Object.values(state.availability).flat().reduce((a, w) => a + Math.max(0, toMin(w.end) - toMin(w.start)), 0);
+  const total = Object.values(state.availability).reduce((a, ws) => a + winTotal(ws), 0);
   openModal(`<h2>Your free time</h2>
     <p class="lead">When can you study each week? I'll only schedule sessions inside these windows. Total: <b id="avTot">${hrs(total)}</b> per week.
     Your class times (striped on the bars) are skipped automatically. Need a day off? Click the day's header in Week view.</p>
@@ -1620,7 +1807,7 @@ function settingsModal() {
   const rdv = k => { const a = remDefault(k); return !a.length ? 0 : a[0] === 0 && k !== 'deadline' ? 1 : a[0]; };
   const sec = (title, body, hint = '') => `<section class="setsec"><h4>${title}</h4>${body}${hint ? `<p class="hint">${hint}</p>` : ''}</section>`;
   const sel = (label, name, vals, cur, f) => `<label>${label}<select name="${name}">${opt(vals, cur, f)}</select></label>`;
-  const tabs = [['plan', '📚 Study plan'], ['remind', '🔔 Reminders'], ['cal', '🗓 Calendar'], ['balance', '⚖ Balance'], ['data', '💾 Data']];
+  const tabs = [['plan', '📚 Study plan'], ['remind', '🔔 Reminders'], ['cal', '🗓 Calendar'], ['balance', '⚖ Balance'], ['data', '💾 Data'], ...(desktop ? [['app', '🖥 App']] : [])];
   let body = '';
   if (tab === 'plan') body =
     sec('Study sessions', `<div class="row3">
@@ -1637,6 +1824,8 @@ function settingsModal() {
   if (tab === 'remind') body =
     sec('☀ Morning digest', `<div class="row3">${sel('Send it at', 'digestTime', [0, 360, 390, 420, 450, 480, 510, 540, 570, 600], S.digestTime ?? 480, v => v ? fmt(v) : 'off')}</div>`,
       'One summary each morning: today\'s study, what\'s due in the next 3 days and your goals. On the laptop when Studyscape is open, and on your phone with live sync. With this on, you can turn "Before study sessions" off below.')
+    + sec('🌙 Evening wrap-up', `<div class="row3">${sel('Send it at', 'wrapTime', [0, 1080, 1140, 1200, 1230, 1260, 1290, 1320, 1350, 1380], S.wrapTime ?? 1260, v => v ? fmt(v) : 'off')}</div>`,
+      'A quick look at what got done, what moved and what tomorrow looks like. Open it any time after 5 PM with the 🌙 button on the Today card.')
     + sec('Default reminders for new items', `<div class="row3">
       ${sel('Assignments, projects, quizzes', 'rd-deadline', [0, 60, 180, 720, 1440, 2880, 10080], rdv('deadline'), v => v ? remLabel(v, false) : 'off')}
       <label>Exams<select name="rd-exam">${['4320,1440', '10080,1440', '2880,1440', '1440', ''].map(v => `<option value="${v}" ${v === remDefault('exam').join(',') ? 'selected' : ''}>${v ? v.split(',').map(m => remLabel(Number(m), false)).join(' + ') : 'off'}</option>`).join('')}</select></label>
@@ -1670,7 +1859,8 @@ function settingsModal() {
       ${balanceHtml(startOfWeek(new Date()))}`,
       'School = classes, study (done and planned) and research. Life = 🏠 life time, misc events and timed special dates. You get a 🔥 warning when school hits your limit 3 days in a row.')
     + sec('Right now mode', `<p class="hint" style="margin-top:0">Use the <b>${esc($('#modePill')?.textContent.replace(' ▾', '') || 'mode')}</b> button in the top bar to say what you're doing. <b>🏠 Life stuff</b> for 30 min to the rest of the evening moves study out of the way and pauses study reminders. <b>🌙 Done for today</b> clears the rest of today's study and re-plans it. With nothing chosen it assumes 🎓 School inside your free time and 🏠 Life outside it.</p>`);
-  if (tab === 'data') body =
+  if (tab === 'app') body = appSettings(sec);
+  if (tab === 'data') body = autoBackupSettings(sec) +
     sec('Backups', `<div class="actions" style="flex-wrap:wrap;margin-top:0">
       <button type="button" class="ghost" data-act="export">⬇ Export backup</button>
       <label class="ghost" style="margin:0;cursor:pointer;text-transform:none;letter-spacing:0;font-weight:400;color:var(--text);font-size:14px;display:inline-flex">⬆ Import backup<input type="file" accept=".json" id="importFile" hidden></label></div>`,
@@ -1685,8 +1875,10 @@ function settingsModal() {
     <div class="settabs">${tabs.map(([k, l]) => `<button type="button" data-act="setTab" data-tab="${k}" class="${k === tab ? 'on' : ''}">${l}</button>`).join('')}</div>
     <form id="setForm" onsubmit="return false">${body}</form>
     <div class="actions" style="margin-top:14px"><span class="grow"></span><button type="button" class="primary" data-act="close">Done</button></div>`, true);
+  if (desktop) fillDesktopSettings();
   $('#setForm').addEventListener('change', e => {
     const n = e.target.name, v = Number(e.target.value);
+    if (e.target.dataset.dt) return setDesktopPref(e.target.dataset.dt, e.target.checked);
     if (!n) return;   // e.g. the backup file picker
     if (n === 'rd-exam') {
       state.settings.remindDefaults = { ...state.settings.remindDefaults, exam: e.target.value ? e.target.value.split(',').map(Number) : [] };
@@ -1702,7 +1894,7 @@ function settingsModal() {
     try {
       const s = JSON.parse(await f.text());
       if (!s.availability || !Array.isArray(s.tasks)) throw new Error();
-      state = migrate(s); state.missed = []; ui.ciLater = null; save(); closeModal(); render(); toast('Backup restored');
+      safetyCopy('import'); adopt(migrate(s)); state.missed = []; save(); closeModal(); render(); toast('Backup restored');
     } catch { toast('That file doesn\'t look like a Studyscape backup'); }
   });
 }
@@ -1723,7 +1915,7 @@ const actions = {
   today: () => { ui.anchor = new Date(); ui.scrolled = false; render(); },
   startFresh: () => {
     if (!confirm('Clear the sample deadlines and courses? Your free-time schedule stays so you can tweak it.')) return;
-    const av = state.availability; state = blank(); state.availability = av; save(); render(); coursesModal();
+    const av = state.availability; adopt(blank()); state.availability = av; save(); render(); coursesModal();
     toast('Fresh start! Add your courses first.');
   },
   toggleShowDone: () => { ui.showDone = !ui.showDone; renderDeadlines(); },
@@ -1873,7 +2065,7 @@ const actions = {
       if (placeSession(s, when)) toast(`⏩ ${t.title} pushed to ${w.label}. Everything else plans around it.`);
     }
   },
-  missedOk: () => { state.missed = []; save(); renderCheckin(); toast('Okay. Your plan already accounts for them.'); },
+  missedOk: () => { for (const b of state.missed || []) noteMoved(b.taskId, b.date, toMin(b.start), toMin(b.end)); state.missed = []; save(); renderCheckin(); toast('Okay. Your plan already accounts for them.'); },
   missedDid: () => {
     let m = 0;
     for (const b of state.missed || []) { if (!task(b.taskId)) continue; state.log.push({ id: uid(), ...b }); m += toMin(b.end) - toMin(b.start); }
@@ -1888,7 +2080,7 @@ const actions = {
     const p = pinById(el.dataset.pin); if (!p) return render();
     const t = task(p.taskId), add = +el.dataset.add || 0;
     logPin(p);
-    if (add) t.hours = Math.round((t.hours + add / 60) * 100) / 100;
+    addWork(t, add);
     ui.ciMore = null; save(); hidePop(); render();
     studyToast(t, toMin(p.end) - toMin(p.start), add);
   },
@@ -1903,22 +2095,24 @@ const actions = {
   ciMiss: el => {
     const p = pinById(el.dataset.pin); if (!p) return render();
     state.pins = state.pins.filter(x => x.id !== p.id);
+    noteMoved(p.taskId, p.date, toMin(p.start), toMin(p.end));
     ui.ciMore = null; save(); hidePop(); render();
     toast(`No problem. That time moved into your other free time.${nextBlockText(p.taskId)}`);
   },
   ciLater: () => {
-    (ui.ciLater ||= new Set()); for (const p of pendingCheckins()) ui.ciLater.add(p.id);
-    hidePop(); renderCheckin(); toast('Okay. Tap the ended block on the calendar whenever you\'re ready.');
+    state.ciLater = pendingCheckins().map(p => p.id);
+    save(); hidePop(); endFocus(); renderCheckin(); toast('Okay. Tap the ended block on the calendar whenever you\'re ready.');
   },
-  finishS: el => {
-    const s = findSession(el.dataset.id); if (!s) return;
-    const t = task(s.taskId), now = nowAbs();
-    // count the part of this block you actually did
-    if (s.abs < now) {
-      const end = Math.min(s.end, s.start + (now - s.abs));
-      if (end - s.start >= 5) state.log.push({ id: uid(), taskId: t.id, date: s.date, start: hm(s.start), end: hm(end) });
-    }
-    finishTask(t, el);
+  finishS: el => { const s = findSession(el.dataset.id); if (!s) return; logSoFar(s); finishTask(task(s.taskId), el); },
+  stepS: el => { const s = findSession(el.dataset.id); if (!s) return; logSoFar(s); finishStep(task(s.taskId), el); },
+  ciStep: el => { const p = pinById(el.dataset.pin); if (!p) return render(); const t = task(p.taskId); logPin(p); finishStep(t, el); },
+  toggleLater: () => { ui.showLater = !ui.showLater; renderDeadlines(); },
+  delSeries: el => {
+    const t = task(el.dataset.task), all = [t, ...laterInSeries(t)];
+    if (!confirm(`Delete "${t.title}" and the ${all.length - 1} later one${all.length > 2 ? 's' : ''}, with any study time logged on them?`)) return;
+    const ids = new Set(all.map(x => x.id));
+    state.tasks = state.tasks.filter(x => !ids.has(x.id)); state.log = state.log.filter(l => !ids.has(l.taskId)); state.pins = (state.pins || []).filter(q => !ids.has(q.taskId));
+    save(); closeModal(); toast(`Deleted ${all.length}`);
   },
   doneS: el => {
     const s = findSession(el.dataset.id); if (!s) return;
@@ -1929,12 +2123,13 @@ const actions = {
     burst(r.left + r.width / 2, r.top + r.height / 2, course(task(s.taskId).courseId).color);
     const t = task(s.taskId);
     render();
-    if (taskTotal(t) - loggedMin(t.id) <= 0) toast(`🎉 ${t.title}: all planned study done!`);
-    else toast(`✓ Logged ${dur(s.end - s.start)}. ${dur(taskTotal(t) - loggedMin(t.id))} to go on ${t.title}`);
+    if (leftMin(t) <= 0) toast(`🎉 ${t.title}: all planned study done!`);
+    else toast(`✓ Logged ${dur(s.end - s.start)}. ${dur(leftMin(t))} to go on ${t.title}`);
   },
   skipS: el => {
     const s = findSession(el.dataset.id); if (!s) return;
     state.skips.push({ date: s.date, start: hm(s.start), end: hm(s.end) });
+    noteMoved(s.taskId, s.date, s.start, s.end);
     if (s.pinned) state.pins = state.pins.filter(p => p.id !== s.pinId);
     save(); hidePop(); render(); toast('No problem. Rescheduled into your other free time.');
   },
@@ -1949,7 +2144,7 @@ const actions = {
     save(); closeModal(); toast('Deleted');
   },
   toggleDone: el => {
-    const t = task(el.dataset.task); t.done = !t.done; save(); closeModal();
+    const t = task(el.dataset.task); t.done = !t.done; t.doneAt = t.done ? todayStr() : ''; save(); closeModal();
     if (t.done) { burst(innerWidth / 2, innerHeight / 2, course(t.courseId).color, 90); toast(`🎉 ${t.title} complete!`); }
   },
   toggleDay: el => {
@@ -1991,9 +2186,15 @@ const actions = {
   },
   addWin: el => {
     const d = el.dataset.dow, ws = (state.availability[d] ||= []);
-    const last = ws[ws.length - 1];
-    const s = last ? Math.min(toMin(last.end) + 60, 22 * 60) : 18 * 60;
-    ws.push({ start: hm(s), end: hm(Math.min(s + 120, 1440)) });
+    // first open spot after the last window, or earlier in the day if the evening is full
+    const taken = joinWins(ws), end = taken.length ? taken[taken.length - 1][1] : 17 * 60;
+    let s = end + 60 <= 1410 ? end + 60 : end, room = 1440 - s;
+    if (room < 30) {
+      const gap = subtract([[480, 1440]], taken).filter(([a, b]) => b - a >= 30).pop();
+      if (!gap) return toast('That day is already full. Change one of its times instead.');
+      s = Math.max(gap[0], gap[1] - 120); room = gap[1] - s;
+    }
+    ws.push({ start: hm(s), end: hm(s + Math.min(120, room)) });
     save(); availModal();
   },
   delWin: el => { state.availability[el.dataset.dow].splice(Number(el.dataset.i), 1); save(); availModal(); },
@@ -2008,8 +2209,8 @@ const actions = {
     a.href = URL.createObjectURL(blob); a.download = `studyscape-backup-${todayStr()}.json`; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   },
-  loadDemo: () => { if (confirm('Replace everything with sample data?')) { state = demo(); save(); closeModal(); } },
-  wipe: () => { if (confirm('Erase all deadlines, courses, free time and history? This can\'t be undone (export a backup first).')) { state = blank(); state.availability = {}; save(); closeModal(); } },
+  loadDemo: () => { if (confirm('Replace everything with sample data?')) { safetyCopy('sample'); adopt(demo()); save(); closeModal(); } },
+  wipe: () => { if (confirm('Erase all deadlines, courses, free time and history? This can\'t be undone (export a backup first).')) { safetyCopy('erase'); adopt(blank()); state.availability = {}; save(); closeModal(); } },
 };
 
 function shift(n) {
@@ -2194,7 +2395,7 @@ function pushHtml(kind, ref, date, st, en) {
    The block is pinned for the new item; the old item's time is re-planned into other free time. */
 function swapHtml(s) {
   const endAbs = s.abs - s.start + s.end;
-  const ok = t => t && t.id !== s.taskId && !t.done && isDeadline(t) && dueAbs(t) >= endAbs;
+  const ok = t => t && t.id !== s.taskId && !t.done && isDeadline(t) && dueAbs(t) >= endAbs && !(t.opens > s.date);
   const sameDay = [...new Set(plan.sessions.filter(x => x.date === s.date).map(x => x.taskId))].map(task).filter(ok);
   const others = state.tasks.filter(t => ok(t) && !sameDay.includes(t)).sort((a, b) => dueAbs(a) - dueAbs(b));
   if (!sameDay.length && !others.length) return `<div class="swappick hidden"><span class="hint">Nothing else is open to work on in this block.</span></div>`;
@@ -2264,6 +2465,7 @@ function snapBlocks() {
   localStorage.setItem(SNAP_KEY, JSON.stringify({ at: now, list }));
 }
 function refreshCheckin(el) {
+  if (el.closest('#focus')) return drawFocus();
   if (el.closest('#pop')) { const p = pinById(el.dataset.pin); $('#pop .ci-body').innerHTML = checkinHtml(p); }
   else renderCheckin();
 }
@@ -2276,7 +2478,7 @@ function pendingCheckins() {
 }
 function checkinHtml(p, n = 1) {
   const t = task(p.taskId), c = course(t.courseId), st = toMin(p.start), en = toMin(p.end);
-  const left = Math.max(0, taskTotal(t) - loggedMin(t.id) - (en - st));
+  const left = leftMin(t, en - st);
   const day = p.date === todayStr() ? 'Today' : p.date === ymd(addDays(new Date(), -1)) ? 'Yesterday' : prettyDate(p.date);
   const more = ui.ciMore === p.id;
   if (isTest(t.type)) {
@@ -2297,9 +2499,10 @@ function checkinHtml(p, n = 1) {
   return `<div class="ci-h"><span>⏱ Block ended · ${day} ${fmt(st)} – ${fmt(en)}</span>${n > 1 ? `<span class="ci-n">1 of ${n}</span>` : ''}</div>
     <b class="ci-t">${esc(t.title)}</b>
     <span class="ci-s">${esc(c.name)} · ${TYPES[t.type].label} · due ${prettyDate(t.due)}</span>
-    <div class="ci-q">Did you finish it?</div>
+    <div class="ci-q">${openSteps(t).length > 1 ? 'How did it go?' : 'Did you finish it?'}</div>
     <div class="ci-a">
-      <button class="primary" data-act="ciDone" data-pin="${p.id}">🎉 Finished it!</button>
+      ${openSteps(t).length > 1 ? `<button class="primary" data-act="ciStep" data-pin="${p.id}">◇ Finished “${esc(openSteps(t)[0].title)}”</button>
+      <button class="ghost" data-act="ciDone" data-pin="${p.id}">🎉 Finished the whole thing</button>` : `<button class="primary" data-act="ciDone" data-pin="${p.id}">🎉 Finished it!</button>`}
       <button class="ghost ${more ? 'on' : ''}" data-act="ciMore" data-pin="${p.id}">Worked on it, not done</button>
       <button class="ghost" data-act="ciMiss" data-pin="${p.id}">Didn't get to it</button>
     </div>
@@ -2323,6 +2526,7 @@ function missedHtml() {
 function renderCheckin() {
   let el = $('#checkin');
   if (!el) { el = document.createElement('div'); el.id = 'checkin'; document.body.appendChild(el); }
+  if (focus) { el.className = ''; el.innerHTML = ''; el.dataset.key = ''; return; }
   state.missed = (state.missed || []).filter(m => { const t = task(m.taskId); return t && !t.done; });
   if (state.missed.length) {
     if (el.dataset.key === 'missed' && el.classList.contains('show')) return;
@@ -2330,7 +2534,7 @@ function renderCheckin() {
     el.innerHTML = missedHtml();
     return;
   }
-  const list = pendingCheckins().filter(p => !ui.ciLater?.has(p.id));
+  const list = pendingCheckins().filter(p => !state.ciLater?.includes(p.id));
   if (!list.length) { el.className = ''; el.innerHTML = ''; return; }
   const p = list[0], t = task(p.taskId);
   const key = p.id + '|' + (ui.ciMore === p.id);
@@ -2346,7 +2550,7 @@ function logPin(p) {
   state.pins = state.pins.filter(x => x.id !== p.id);
 }
 function studyToast(t, m, add) {
-  const left = Math.max(0, taskTotal(t) - loggedMin(t.id));
+  const left = leftMin(t);
   if (isTest(t.type)) toast(left ? `✓ ${dur(m)} toward ${t.title}. ${dur(left)} of study left before the ${TYPES[t.type].label.toLowerCase()}.${nextBlockText(t.id)}`
     : `🎉 All planned study for ${t.title} is done. Good luck!`);
   else toast(`✓ Logged ${dur(m)}${add ? ` and added ${dur(add)}` : ''}. ${dur(left)} to go.${nextBlockText(t.id)}`);
@@ -2358,7 +2562,7 @@ function nextBlockText(tid) {
 // the whole assignment is done: log this work and clear every other block for it
 function finishTask(t, el) {
   const cleared = plan.sessions.filter(x => x.taskId === t.id && !(x.abs <= nowAbs())).length;
-  t.done = true;
+  t.done = true; t.doneAt = todayStr();
   state.pins = (state.pins || []).filter(x => x.taskId !== t.id);
   save(); hidePop(); ui.ciMore = null;
   const r = el?.getBoundingClientRect();
@@ -2513,17 +2717,35 @@ document.addEventListener('submit', e => {
     }
   } else {
     const hours = Math.max(0, Number(isWork(type) ? data.workHours : data.hours) || 0);
-    rec = { title: data.title.trim(), courseId: data.courseId, type, due: data.due, dueTime: data.dueTime || '23:59', hours, notes: data.notes.trim() };
+    rec = { title: data.title.trim(), courseId: data.courseId, type, due: data.due, dueTime: data.dueTime || '23:59', hours, notes: data.notes.trim(),
+      weight: data.weight === '' || data.weight == null ? null : clamp(Number(data.weight) || 0, 0, 100), imp: $('#impSeg button.on')?.dataset.imp || '', steps: [] };
+    if ('score' in data) {
+      rec.score = parseScore(data.score);
+      if (data.score.trim() && rec.score == null) { toast('Write the score like 88 or 42/50'); return; }
+    }
+    if (isWork(type) && f.steps.length) {
+      if (f.steps.some(x => !x.title.trim() || !x.due)) { toast('Give every milestone a name and a date'); return; }
+      if (f.steps.some(x => x.due > rec.due)) { toast('A milestone can\'t be after the due date'); return; }
+      const logged = f.dataset.id ? loggedMin(f.dataset.id) : 0;
+      rec.steps = f.steps.map(x => ({ id: x.id, title: x.title.trim(), due: x.due, hours: x.hours, ...(x.done ? { done: true, at: x.at ?? logged } : {}) })).sort(byDue);
+    }
   }
   if (!rec.title) return;
   { const old = f.dataset.id && task(f.dataset.id); if (old && (old.start !== rec.start || old.end !== rec.end)) rec.timeFrom = []; }
   rec.remind = $$('#remChips button.on').map(b => Number(b.dataset.rm)).sort((a, b) => b - a);
   const id = f.dataset.id;
-  if (id) Object.assign(task(id), rec); else state.tasks.push({ id: uid(), done: false, ...rec });
+  const was = id ? { ...task(id) } : null;
+  const saved = id ? Object.assign(task(id), rec) : { id: uid(), done: false, ...rec };
+  if (!id) state.tasks.push(saved);
+  let copies = 0;
+  if (!isTimed(type)) {
+    if (data.applyLater) copies = applyToLater(saved, was);
+    else if (Number(data.every) > 0) copies = makeSeries(saved, Number(data.every), data.seriesUntil);
+  }
   save(); closeModal();
   if (isTimed(type)) {
     if (flex) {
-      const t = id ? task(id) : state.tasks[state.tasks.length - 1];
+      const t = saved;
       const next = [...Array(14)].map((_, i) => ymd(addDays(new Date(), i))).filter(k => naturalOn(t, k));
       const unfit = next.filter(k => flexOn(k).unfit.includes(t));
       toast(unfit.length ? `⚠ Couldn't fit ${t.title} on ${unfit.slice(0, 3).map(prettyDate).join(', ')}${unfit.length > 3 ? '…' : ''}. Try a wider time range or shorter block.`
@@ -2531,7 +2753,8 @@ document.addEventListener('submit', e => {
     } else toast(type === 'special' ? `✧ ${rec.title} added${rec.allDay ? ' to the top of the day' : ''}` : `Added ${rec.title} to your calendar`);
     return;
   }
-  const sessions = plan.sessions.filter(s => s.taskId === (id || state.tasks[state.tasks.length - 1].id));
+  if (copies) return toast(data.applyLater ? `↻ Saved, and changed ${copies} later one${copies > 1 ? 's' : ''} too` : `↻ Added ${rec.title} and ${copies} more after it`);
+  const sessions = plan.sessions.filter(s => s.taskId === saved.id);
   toast(sessions.length ? `Planned ${sessions.length} session${sessions.length > 1 ? 's' : ''} for ${rec.title}` : `Saved ${rec.title}`);
 });
 
@@ -2590,18 +2813,20 @@ document.addEventListener('change', e => {
     w.end = endOf(w.start, w.end); save();
     const ws = state.availability[d];
     $('.tl', row).innerHTML = timelineBars(ws);
-    $('.avtotal', row).textContent = hrs(ws.reduce((a, w) => a + Math.max(0, toMin(w.end) - toMin(w.start)), 0));
-    $('#avTot').textContent = hrs(Object.values(state.availability).flat().reduce((a, w) => a + Math.max(0, toMin(w.end) - toMin(w.start)), 0));
+    $('.avtotal', row).textContent = hrs(winTotal(ws));
+    $('#avTot').textContent = hrs(Object.values(state.availability).reduce((a, ws) => a + winTotal(ws), 0));
   }
 });
 
 document.addEventListener('keydown', e => {
+  if (focus) { if (e.key === 'Escape') endFocus(true); return; }
   if (e.key === 'Escape') { if (!$('#modal').classList.contains('hidden')) closeModal(); hidePop(); return; }
   if (e.target.closest('input, textarea, select') || !$('#modal').classList.contains('hidden')) return;
   if (e.key === 'ArrowLeft') shift(-1);
   else if (e.key === 'ArrowRight') shift(1);
   else if (e.key.toLowerCase() === 't') actions.today();
-  else if (e.key.toLowerCase() === 'n') { e.preventDefault(); taskModal(); }
+  else if (e.key.toLowerCase() === 'g') gradesModal();
+  else if (['n', 'q'].includes(e.key.toLowerCase())) { e.preventDefault(); taskModal(); }
   else if (e.key.toLowerCase() === 'w') { ui.mode = 'week'; render(); }
   else if (e.key.toLowerCase() === 'm') { ui.mode = 'month'; render(); }
 });
@@ -2698,7 +2923,7 @@ function remindersBetween(from, to) {
   return out.sort((a, b) => a.at - b.at);
 }
 
-function digestLines(key) {
+function digestLines(key, plain) {   // plain: weekday names instead of today/tomorrow (for looking at another day)
   const dn = dayNum(key), ses = plan.sessions.filter(x => x.date === key);
   const studyMin = ses.reduce((a, x) => a + x.end - x.start, 0);
   const cls = meetingsOn(key), occ = occurrencesOn(key).filter(o => o.t.type !== 'research'), res = occurrencesOn(key).filter(o => o.t.type === 'research');
@@ -2707,7 +2932,7 @@ function digestLines(key) {
   const goals = goalTargets().flatMap(g => goalLines(wk, g.id).filter(l => !goalDone(wk, g.id, l)));
   const sp = specialsOn(key).filter(o => o.allDay);
   const ld = loadOf(key);
-  const dayWord = k => dayNum(k) === dn ? 'today' : dayNum(k) === dn + 1 ? 'tomorrow' : DOW[parse(k).getDay()];
+  const dayWord = k => plain ? DOW[parse(k).getDay()] : dayNum(k) === dn ? 'today' : dayNum(k) === dn + 1 ? 'tomorrow' : DOW[parse(k).getDay()];
   return [
     ...sp.map(o => `✧ ${o.t.title}`),
     ses.length ? `📚 ${ses.length} study session${ses.length > 1 ? 's' : ''} (${dur(studyMin)}), first at ${fmt(ses[0].start)}` : '📚 No study planned',
@@ -2721,6 +2946,7 @@ function digestLines(key) {
         x.length ? `📝 Coming up: ${x.slice(0, 3).map(t => `${t.title} (${dayWord(t.due)} ${fmt(toMin(t.dueTime))})`).join(', ')}` : null,
       ];
     })(),
+    (() => { const st = stepsOn(key).filter(x => !x.step.done); return st.length ? `◇ Milestones: ${st.map(x => `${x.step.title} (${x.t.title})`).join(', ')}` : null; })(),
     goals.length ? `🎯 Goals left: ${goals.slice(0, 3).join(', ')}${goals.length > 3 ? ` +${goals.length - 3} more` : ''}` : null,
     `${ld.lvl === 'heavy' ? '🔥' : ld.lvl === 'light' ? '🌿' : '⚖'} ${LOAD_WORD[ld.lvl]} day`,
   ].filter(Boolean);
@@ -2742,6 +2968,11 @@ function checkReminders() {
   if (dt && now >= dayNum(dkey) * 1440 + dt && now < dayNum(dkey) * 1440 + 1320 && !remState.fired[dk]) {
     fireReminder({ key: dk, at: now, startAbs: now, digest: true, title: `☀ ${DOW_LONG[new Date().getDay()]}'s plan`, sub: digestLines(dkey).join('\n'), color: '#facc15' });
   }
+  // evening wrap-up (any time from then until midnight)
+  const wt = state.settings.wrapTime, wk2 = 'w|' + dkey;
+  if (wt && now >= dayNum(dkey) * 1440 + wt && !remState.fired[wk2] && (state.tasks.length || state.courses.length) && !loadIssue) {
+    fireReminder({ key: wk2, at: now, startAbs: now, wrap: true, title: '🌙 Wrap up the day', sub: wrapLine(), color: '#818cf8' });
+  }
   const from = Math.max(remState.last ?? now - 1, now - 15);   // catch up on ones missed while asleep (≤15 min)
   for (const r of remindersBetween(from, now)) fireReminder(r);
   remState.last = now;
@@ -2758,6 +2989,7 @@ function whenText(startAbs) {
 
 let titleFlash = null;
 function fireReminder(r) {
+  if (focus && canWait(r)) { holdReminder(r); return; }
   if (!claimFire(r.key)) return;
   remState.fired[r.key] = r.at; saveRem();
   const when = whenText(r.startAbs);
@@ -2765,16 +2997,17 @@ function fireReminder(r) {
   const box = $('#reminders');
   const card = document.createElement('div');
   card.className = 'remcard' + (r.digest ? ' digest' : ''); card.style.setProperty('--c', r.color || '#22d3ee');
-  card.innerHTML = `<div class="rh">${r.digest ? '☀ Morning digest' : `⏰ ${esc(when)}`}</div><b>${esc(r.title)}</b><span>${esc(r.sub)}</span>
-    <div class="ra"><button class="ghost sm" data-rem="snooze">Snooze 5 min</button><button class="primary sm" data-rem="ok">Got it</button></div>`;
+  card.innerHTML = `<div class="rh">${r.digest ? '☀ Morning digest' : r.wrap ? '🌙 Evening wrap-up' : `⏰ ${esc(when)}`}</div><b>${esc(r.title)}</b><span>${esc(r.sub)}</span>
+    <div class="ra"><button class="ghost sm" data-rem="snooze">Snooze 5 min</button><button class="primary sm" data-rem="ok">${r.wrap ? 'Wrap up' : 'Got it'}</button></div>`;
   card.addEventListener('click', e => {
     const b = e.target.closest('[data-rem]'); if (!b) return;
     card.remove(); stopFlash();
+    if (r.wrap && b.dataset.rem === 'ok') wrapModal();
     if (b.dataset.rem === 'snooze') setTimeout(() => fireReminder({ ...r, key: r.key + '|z' + Date.now() }), 5 * 60_000);
   });
   box.prepend(card);
   // system notification (a Windows notification in the desktop app, a browser pop-up otherwise)
-  sysNotify(`⏰ ${r.title}`, `${when} · ${r.sub}`, r.key, true);
+  sysNotify(r.wrap || r.digest ? r.title : `⏰ ${r.title}`, r.wrap || r.digest ? r.sub : `${when} · ${r.sub}`, r.key, true);
   chime();
   // flash the tab title so you notice it from another tab
   stopFlash();
@@ -2822,7 +3055,7 @@ function sysNotify(title, body, tag, sticky) {
 
 function notifStatusText() {
   if (tauriNotify) return desktopNotifyOn
-    ? '✓ Windows notifications are on. Reminders also appear inside Studyscape with a chime. Keep Studyscape open (minimized is fine).'
+    ? '✓ Windows notifications are on. Reminders also appear inside Studyscape with a chime. Closing the window is fine while "Keep running when I close the window" is on (Settings → App).'
     : 'Windows notifications are off for Studyscape. Turn them on in Windows Settings → System → Notifications → Studyscape, then click "Allow pop-ups".';
   if (!('Notification' in window)) return 'This browser can\'t show system pop-ups, so reminders appear inside Studyscape with a chime. Keep the tab open (minimized is fine).';
   if (Notification.permission === 'granted') return '✓ System pop-ups are on. Reminders also appear inside Studyscape with a chime. Keep the tab open (minimized is fine).';
@@ -3323,6 +3556,7 @@ window.addEventListener('storage', e => {
   if (!e.newValue) return;
   try {
     if (e.key === STORE) {
+      JSON.parse(e.newValue);   // ignore a value we can't read
       state = load(); flexCache.clear();
       if (!drag && $('#modal').classList.contains('hidden') && $('#pop').classList.contains('hidden')) render();
     } else if (e.key === REM_KEY) {
@@ -3344,9 +3578,504 @@ function claimFire(key) {
   return true;
 }
 
+/* =========================================================
+   Milestones & repeating assignments
+   ========================================================= */
+const stepsOn = key => state.tasks.flatMap(t => t.done ? [] : (stepsOf(t) || []).filter(x => x.due === key && key !== t.due).map(step => ({ t, step })));
+const stepChips = key => stepsOn(key).map(({ t, step }) => `<div class="chip step ${step.done ? 'done' : ''}" style="--c:${course(t.courseId).color}" data-task="${t.id}" title="Milestone for ${esc(t.title)}">
+    <span class="ic">◇</span>${esc(step.title)}</div>`);
+function stepLine(t) {
+  if (t.done || !stepsOf(t)) return '';
+  const next = openSteps(t)[0], late = plan.late[t.id];
+  if (!next) return `<span class="stepline">◇ All ${t.steps.length} milestones done</span>`;
+  return `<span class="stepline">◇ ${stepNo(t, next)} ${esc(next.title)} · by ${prettyDate(next.due)}${next.due < todayStr() || late ? ` <i class="tag risk" title="The planner can't finish this milestone by its date">behind</i>` : ''}</span>`;
+}
+// sensible steps for this kind of work, spread evenly between now and the due date
+function suggestSteps(type, title, due, hours) {
+  const parts = /essay|paper|report|thesis|review|writ/i.test(title) ? [['Research + outline', 0.3], ['First draft', 0.45], ['Revise + submit', 0.25]]
+    : type === 'project' ? [['Plan it out', 0.2], ['Build the main part', 0.45], ['Finish the rest', 0.2], ['Check + submit', 0.15]]
+    : [['Get started', 0.35], ['Finish the bulk', 0.45], ['Check + submit', 0.2]];
+  const from = dayNum(todayStr()), span = Math.max(0, dayNum(due) - from);
+  let share = 0, used = 0;
+  return parts.map(([name, f], i) => {
+    share += f;
+    const last = i === parts.length - 1, h = last ? Math.max(0.5, Math.round((hours - used) * 2) / 2) : Math.max(0.5, Math.round(hours * f * 2) / 2);
+    used += h;
+    return { id: uid(), title: name, due: last ? due : ymd(fromDayNum(from + Math.round(span * share))), hours: h };
+  });
+}
+// the part of a block that has actually happened counts as study time
+function logSoFar(s) {
+  const now = nowAbs(); if (s.abs >= now) return;
+  const end = Math.min(s.end, s.start + (now - s.abs));
+  if (end - s.start < 5) return;
+  state.log.push({ id: uid(), taskId: s.taskId, date: s.date, start: hm(s.start), end: hm(end) });
+  if (s.pinned) state.pins = state.pins.filter(p => p.id !== s.pinId);
+}
+function finishStep(t, el) {
+  const step = openSteps(t)[0];
+  if (!step || openSteps(t).length === 1) return finishTask(t, el);
+  step.done = true; step.at = loggedMin(t.id);
+  ui.ciMore = null; save(); hidePop();
+  const r = el.getBoundingClientRect(); burst(r.left + r.width / 2, r.top, course(t.courseId).color);
+  render();
+  const next = openSteps(t)[0];
+  toast(`◇ ${step.title} done! Next: ${next.title}, by ${prettyDate(next.due)}.${nextBlockText(t.id)}`);
+}
+
+const laterInSeries = t => !t.series ? [] : state.tasks.filter(x => x.series === t.series && x.due > t.due && !x.done).sort(byDue);
+// "Problem Set 5" → the next ones are 6, 7, 8…
+function titleAt(title, i) {
+  const m = title.match(/^(.*?\D)(\d{1,3})$/);
+  return m ? `${m[1]}${Number(m[2]) + i}` : title;
+}
+const moveDay = (key, n) => key && ymd(addDays(parse(key), n));
+const copySteps = (steps, n) => (steps || []).map(x => ({ id: uid(), title: x.title, due: moveDay(x.due, n), hours: x.hours }));
+function makeSeries(t, every, until) {
+  const gap = every * 7; let n = 0;
+  if (!until) return 0;
+  for (let i = 1; i <= 40; i++) {
+    const due = moveDay(t.due, gap * i); if (due > until) break;
+    t.series ||= uid();
+    state.tasks.push({ ...t, id: uid(), title: titleAt(t.title, i), due, opens: moveDay(t.due, gap * (i - 1) + 1), done: false, doneAt: '', autoDone: false, score: null, steps: copySteps(t.steps, gap * i) });
+    n++;
+  }
+  return n;
+}
+function applyToLater(t, was) {
+  const shift = dayNum(t.due) - dayNum(was.due);
+  const list = state.tasks.filter(x => x.series === t.series && x !== t && x.due > was.due && !x.done).sort(byDue);
+  list.forEach((x, i) => {
+    const off = dayNum(x.due) - dayNum(was.due);
+    Object.assign(x, { title: titleAt(t.title, i + 1), courseId: t.courseId, type: t.type, dueTime: t.dueTime, hours: t.hours, weight: t.weight, imp: t.imp, notes: t.notes, remind: t.remind,
+      due: moveDay(x.due, shift), opens: moveDay(x.opens, shift), steps: copySteps(t.steps, off) });
+  });
+  return list.length;
+}
+
+/* =========================================================
+   Quick add: "Bio quiz Friday 10am, 3h study, 5%"
+   ========================================================= */
+const QA_DAYS = { sun: 0, sunday: 0, mon: 1, monday: 1, tue: 2, tues: 2, tuesday: 2, wed: 3, weds: 3, wednesday: 3, thu: 4, thur: 4, thurs: 4, thursday: 4, fri: 5, friday: 5, sat: 6, saturday: 6 };
+function findCourse(words) {
+  const skip = new Set(['the', 'and', 'for', 'intro', 'to', 'of', 'in', 'on', 'at', 'lab', 'project', 'class', 'final', 'study', 'test', 'due']);
+  let best = null, score = 0;
+  for (const c of state.courses) {
+    let sc = 0;
+    for (const cw of (c.name || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)) for (const w of words) {
+      if (skip.has(w)) continue;
+      if (w === cw && (w.length > 1 && !/^i+$/.test(w))) sc += 3;
+      else if (w.length >= 3 && cw.startsWith(w)) sc += 2;
+    }
+    if (sc > score) { best = c; score = sc; }
+  }
+  return best;
+}
+function parseQuick(text) {
+  let L = ` ${text.trim()} `;
+  if (!text.trim()) return null;
+  const low = L.toLowerCase(), today = new Date(), out = { imp: '', weight: null, repeat: false, every: 1 };
+  let m;
+  const take = re => { const r = L.match(re); if (r) L = L.slice(0, r.index) + ' ' + L.slice(r.index + r[0].length); return r; };
+
+  // how often, how much it's worth, how important
+  if ((m = take(/\b(every (?:other week|2 weeks|two weeks)|biweekly)\b/i))) { out.repeat = true; out.every = 2; }
+  else if ((m = take(/\b(every week|weekly|each week)\b/i))) out.repeat = true;
+  else if ((m = take(/\b(?:every|each)\s+(?=(?:sun|mon|tue|wed|thu|fri|sat))/i))) out.repeat = true;
+  if ((m = take(/(?:\bworth\s+)?\b(\d{1,3}(?:\.\d+)?)\s*%(?:\s+of(?:\s+(?:the|my))?\s+grade)?/i))) out.weight = clamp(+m[1], 0, 100);
+  if (take(/\b(?:very )?important\b|!+(?=\s|$)|\bhigh priority\b/i)) out.imp = 'high';
+  else if (take(/\blow priority\b/i)) out.imp = 'low';
+
+  // time ranges and clock times
+  const clock = (h, mm, ap) => { h = +h; if (ap) h = h % 12 + (ap.toLowerCase()[0] === 'p' ? 12 : 0); return h * 60 + (+mm || 0); };
+  let st = null, en = null;
+  if ((m = L.match(/\b(?:from\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:-|–|to|until)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i)) && +m[1] <= 23 && +m[4] <= 12) {
+    take(m[0]); en = clock(m[4], m[5], m[6]); st = clock(m[1], m[2], m[3] || m[6]);
+    if (!m[3] && st > en) st -= 720;                   // "11-1pm" starts in the morning
+    if (en === 0) en = 1440;
+  } else if ((m = take(/\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i))) st = clock(m[1], m[2], m[3]);
+  else if ((m = L.match(/\b(?:at\s+)?([01]?\d|2[0-3]):([0-5]\d)\b/i))) { take(m[0]); st = clock(m[1], m[2]); }
+  else if (take(/\b(?:at\s+)?noon\b/i)) st = 720;
+  else if (take(/\b(?:at\s+)?midnight\b/i)) st = 1439;
+  else if ((m = L.match(/\bat\s+(\d{1,2})\b(?!\s*(?:\/|h|%))/i)) && +m[1] <= 23) { take(m[0]); st = clock(m[1]); if (+m[1] < 8) st += 720; }   // "at 5" = 5 PM
+
+  // study hours: "3h study", "90 min", "1.5 hours"
+  let mins = null;
+  if ((m = take(/\b(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)\b(?:\s*(\d{1,2})\s*(?:m|min|mins|minutes)\b)?(?:\s+of)?(?:\s+(?:study(?:ing)?|work|prep))?/i))) mins = Math.round(+m[1] * 60) + (+m[2] || 0);
+  else if ((m = take(/\b(\d{1,3})\s*(?:m|min|mins|minutes)\b(?:\s+of)?(?:\s+(?:study(?:ing)?|work|prep))?/i))) mins = +m[1];
+
+  // the date
+  let date = null;
+  const setMD = (mo, d, y) => { if (mo < 0 || mo > 11 || d < 1 || d > 31) return; date = new Date(y ?? today.getFullYear(), mo, d); if (y == null && date < addDays(today, -1)) date.setFullYear(date.getFullYear() + 1); };
+  const MONS = '(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?';
+  if ((m = take(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/))) setMD(+m[2] - 1, +m[3], +m[1]);
+  else if ((m = take(new RegExp(`\\b${MONS}\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b`, 'i')))) setMD(MON_IDX[m[1].toLowerCase()], +m[2]);
+  else if ((m = take(new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+${MONS}(?=\\s|,|$)`, 'i')))) setMD(MON_IDX[m[2].toLowerCase()], +m[1]);
+  else if ((m = take(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/))) setMD(+m[1] - 1, +m[2], m[3] ? (+m[3] < 100 ? 2000 + +m[3] : +m[3]) : undefined);
+  else if ((m = take(/\bin\s+(\d{1,2}|a|one|two|three)\s+(day|week)s?\b/i))) date = addDays(today, (+m[1] || { a: 1, one: 1, two: 2, three: 3 }[m[1].toLowerCase()]) * (m[2].toLowerCase() === 'week' ? 7 : 1));
+  else if (take(/\b(tomorrow|tmrw|tmr)\b/i)) date = addDays(today, 1);
+  else if (take(/\b(today|tonight)\b/i)) { date = addDays(today, 0); if (st == null && /tonight/.test(low)) st = null; }
+  else if ((m = take(/\b(next\s+|this\s+)?(sun(?:day)?|mon(?:day)?|tue(?:s|sday)?|wed(?:s|nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?)s?\b\.?/i))) {
+    const dow = QA_DAYS[m[2].toLowerCase()];
+    let ahead = (dow - today.getDay() + 7) % 7 || 7;
+    // "next Friday" = the Friday of next week
+    if (/next/i.test(m[1] || '')) { const thisWk = startOfWeek(today); ahead = dayNum(ymd(addDays(thisWk, 7 + dow))) - dayNum(todayStr()); }
+    date = addDays(today, ahead);
+  } else if (take(/\bnext week\b/i)) date = addDays(today, 7);
+
+  // what kind of thing
+  const eventy = /\b(meeting|practice|shift|appointment|appt|dentist|doctor|club|gym|game|party|dinner|lunch|breakfast|brunch|interview|concert|movie|rehearsal|work out|workout|call with|coffee|office hours)\b/;
+  const type = /\bquiz(zes)?\b/.test(low) ? 'quiz' : /\b(midterms?|exams?|finals?|test)\b/.test(low) && !/\bfinal (paper|project|essay|draft|report)\b/.test(low) ? 'exam'
+    : /\b(birthday|bday|holiday|vacation|trip|anniversary|no class|day off|graduation)\b/.test(low) ? 'special'
+    : eventy.test(low) ? 'event' : /\bproject|presentation|portfolio\b/.test(low) ? 'project'
+    : /\bresearch\b/.test(low) && !/\b(paper|essay|report)\b/.test(low) ? 'research'
+    : en != null ? 'event' : 'assignment';
+  const c = findCourse(low.split(/[^a-z0-9]+/).filter(Boolean));
+
+  // whatever is left is the title
+  let title = L.replace(/\b(due|by|on|at|for|from|worth|study(?:ing)?)\b(?=\s*(?:[,.;–-]|\s|$)*$)/gi, ' ').replace(/\s+(due|by|on)\s+(?=[,;]|$)/gi, ' ')
+    .replace(/\s*[,;]+\s*/g, ' ').replace(/\s{2,}/g, ' ').replace(/^[\s\-–:.]+|[\s\-–:.]+$/g, '').replace(/\s+(due|by|on|at|for)$/i, '').trim();
+  title = title ? title[0].toUpperCase() + title.slice(1) : TYPES[type].label;
+
+  const timed = isTimed(type), dl = !timed;
+  const due = ymd(date || (timed ? today : addDays(today, 7)));
+  if (timed && st != null) { st = Math.min(st, 1435); if (en == null || en <= st) en = Math.min(1440, st + (mins || 60)); }
+  // quizzes and exams without a time: use that day's class time
+  const cls = isTest(type) && st == null && c ? (c.meetings || []).filter(x => x.days.includes(parse(due).getDay())).sort((a, b) => toMin(a.start) - toMin(b.start))[0] : null;
+  Object.assign(out, {
+    title, type, courseId: c?.id || '', due, studied: mins != null,
+    time: st != null && dl ? hm(st) : cls ? cls.start : isTest(type) ? '09:00' : '23:59',
+    start: timed && st != null ? hm(st) : '', end: timed && st != null ? hm(en) : '',
+    hours: mins != null ? Math.round(mins / 30) / 2 || 0.5 : TYPES[type].hours || 1,
+  });
+  const word = `${TYPES[type].icon} ${TYPES[type].label}`;
+  out.summary = [word, title, c ? c.name : null, `${date ? '' : 'no date found, so '}${prettyDate(due)}${out.start ? ` ${fmt(toMin(out.start))} – ${fmt(toMin(out.end))}` : dl ? ` ${fmt(toMin(out.time))}` : ''}`,
+    dl ? `${out.hours}h ${isTest(type) ? 'of study' : 'of work'}` : null, out.weight != null ? `${out.weight}% of grade` : null, out.imp === 'high' ? 'high importance' : null,
+    out.repeat ? (out.every === 2 && dl ? 'every 2 weeks' : 'every week') : null].filter(Boolean).join(' · ');
+  return out;
+}
+
+/* =========================================================
+   Focus mode: a full-screen timer for one study block. When the block ends (or you finish early)
+   the check-in question appears right there. Reminders that can wait are held until you're out.
+   ========================================================= */
+let focus = null;   // { id: pin id }
+const canWait = r => r.digest || r.wrap || r.key.startsWith('s|') || r.startAbs - nowAbs() > 120;
+function holdReminder(r) {
+  remState.held ||= [];
+  if (!remState.held.some(x => x.key === r.key)) { remState.held.push(r); saveRem(); }
+}
+function releaseHeld() {
+  const list = remState.held || []; if (!list.length) return;
+  remState.held = []; saveRem();
+  list.filter(r => !r.key.startsWith('s|') || r.startAbs > nowAbs()).forEach(fireReminder);
+}
+function startFocus(s) {
+  let pin;
+  if (s.abs > nowAbs()) {
+    // starting early: the block moves to right now
+    const m = nowMin(), len = s.end - s.start;
+    if (m + len > 1440) return toast('That would run past midnight. Try a shorter block.');
+    if (!placeSession(s, { date: todayStr(), start: hm(m), end: hm(m + len) })) return;
+    pin = state.pins.find(p => p.taskId === s.taskId && p.date === todayStr() && toMin(p.start) <= m && m < toMin(p.end));
+    $('#toast').classList.remove('show');
+  } else if (s.pinned) pin = pinById(s.pinId);
+  else { pin = { id: uid(), taskId: s.taskId, date: s.date, start: hm(s.start), end: hm(s.end), auto: true }; state.pins.push(pin); save(); }
+  if (!pin) return;
+  focus = { id: pin.id };
+  hidePop(); if (!$('#modal').classList.contains('hidden')) $('#modal').classList.add('hidden');
+  render();
+}
+const focusEnds = p => { const d = parse(p.date); d.setMinutes(toMin(p.end)); return d; };
+const focusBegan = p => { const d = parse(p.date); d.setMinutes(toMin(p.start)); return d; };
+function drawFocus() {
+  const el = $('#focus'), p = pinById(focus.id), t = p && task(p.taskId);
+  if (!p || !t || t.done) return endFocus();
+  const c = course(t.courseId), ended = focusEnds(p) <= new Date();
+  el.style.setProperty('--c', c.color); el.classList.remove('hidden');
+  if (ended) {
+    const k = 'ci|' + p.id;
+    if (!remState.fired[k]) { remState.fired[k] = nowAbs(); saveRem(); chime(); if (document.hidden || !document.hasFocus()) sysNotify(`⏱ ${t.title}: block ended`, 'Nice work. How did it go?', k); }
+    el.innerHTML = `<div class="fc-card ci-body">${checkinHtml(p)}</div>`;
+    return;
+  }
+  const goals = goalsFor(p.date, [t.courseId]), step = openSteps(t)[0], R = 130, C = 2 * Math.PI * R;
+  el.innerHTML = `<div class="fc-top"><span>Reminders that can wait are on hold</span><span class="grow"></span>
+      <button class="ghost sm" data-act="focusFull">⛶ Full screen</button><button class="ghost sm" data-act="focusExit">✕ Leave focus</button></div>
+    <div class="fc-main">
+      <div class="fc-course">${esc(c.name)}</div><h2>${esc(t.title)}</h2>
+      <div class="fc-sub">${step ? `◇ ${stepNo(t, step)} ${esc(step.title)}` : esc(plan.sessions.find(x => x.pinId === p.id)?.label || '')}</div>
+      <div class="fc-ring"><svg viewBox="0 0 300 300" aria-hidden="true"><circle cx="150" cy="150" r="${R}" class="bg"/><circle cx="150" cy="150" r="${R}" class="fg" id="fcArc" stroke-dasharray="${C}"/></svg>
+        <div class="fc-time"><b id="fcTime"></b><span>until ${fmt(toMin(p.end))}</span></div></div>
+      ${t.notes ? `<p class="fc-notes">📝 ${esc(t.notes)}</p>` : ''}
+      ${goals ? `<div class="fc-goals">${goals.lines.filter(l => !goalDone(goals.wk, goals.id, l)).slice(0, 4).map(l => `<span>🎯 ${esc(l)}</span>`).join('')}</div>` : ''}
+      <div class="fc-act"><button class="primary" data-act="focusDone">✓ I'm done early</button><button class="ghost" data-act="focusMore">+15 min</button></div>
+    </div>`;
+  tickFocus();
+}
+function tickFocus() {
+  if (!focus) return;
+  const p = pinById(focus.id); if (!p) return endFocus();
+  const now = new Date(), left = focusEnds(p) - now;
+  if (left <= 0) { if (!$('#focus .ci-body')) render(); return; }
+  const sec = Math.ceil(left / 1000), tEl = $('#fcTime'); if (!tEl) return;
+  const h = Math.floor(sec / 3600), mm = Math.floor(sec % 3600 / 60);
+  tEl.textContent = h ? `${h}:${pad(mm)}:${pad(sec % 60)}` : `${mm}:${pad(sec % 60)}`;
+  $('#fcArc').style.strokeDashoffset = 2 * Math.PI * 130 * (1 - clamp(left / (focusEnds(p) - focusBegan(p)), 0, 1));
+}
+setInterval(tickFocus, 1000);
+function endFocus(byUser) {
+  if (!focus) return;
+  const running = pinById(focus.id);
+  focus = null;
+  $('#focus').classList.add('hidden'); $('#focus').innerHTML = '';
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => { });
+  renderCheckin(); releaseHeld();
+  if (byUser && running && focusEnds(running) > new Date()) toast('Left focus. The block is still running, and I\'ll check in when it ends.');
+}
+
+/* =========================================================
+   Evening wrap-up
+   ========================================================= */
+// study blocks that didn't happen as planned (kept for a week)
+function noteMoved(taskId, date, start, end) {
+  if (!(end > start)) return;
+  const cut = ymd(addDays(new Date(), -7));
+  state.moved = [...(state.moved || []).filter(m => m.date >= cut), { taskId, date, start: hm(start), end: hm(end), on: todayStr() }];
+}
+function wrapLine() {
+  const key = todayStr(), m = state.log.filter(l => l.date === key).reduce((a, l) => a + toMin(l.end) - toMin(l.start), 0), q = pendingCheckins().length;
+  return `${m ? `You studied ${dur(m)} today.` : 'See how today went.'}${q ? ` ${q} block${q > 1 ? 's' : ''} to check in on.` : ''} Take a minute to look at tomorrow.`;
+}
+function wrapModal() {
+  const key = todayStr(), tmr = ymd(addDays(new Date(), 1)), sc = $('#modal').classList.contains('hidden') ? 0 : $('#modalCard').scrollTop;
+  const by = {}; for (const l of state.log.filter(l => l.date === key)) by[l.taskId] = (by[l.taskId] || 0) + toMin(l.end) - toMin(l.start);
+  const total = Object.values(by).reduce((a, m) => a + m, 0), fin = state.tasks.filter(t => t.done && t.doneAt === key);
+  const asks = pendingCheckins(), moved = {};
+  for (const m of (state.moved || []).filter(m => m.on === key && task(m.taskId) && !task(m.taskId).done)) moved[m.taskId] = (moved[m.taskId] || 0) + toMin(m.end) - toMin(m.start);
+  const wk = weekKey(new Date()), goals = goalTargets().flatMap(g => goalLines(wk, g.id).filter(l => !goalDone(wk, g.id, l)).map(l => ({ g, l })));
+  const off = state.blocked.includes(tmr);
+  const row = (t, text) => `<div class="wr-row" style="--c:${course(t.courseId).color}"><i></i><b>${esc(t.title)}</b><span>${text}</span></div>`;
+  openModal(`<h2>🌙 Wrap up ${DOW_LONG[new Date().getDay()]}</h2>
+    <p class="lead">${total ? `You studied ${dur(total)} today${fin.length ? ` and finished ${fin.length} thing${fin.length > 1 ? 's' : ''}` : ''}. Nice work.` : 'No study logged today, and that\'s okay. Here\'s where things stand.'}</p>
+    ${asks.length ? `<section class="setsec"><h4>⏱ Did these happen?</h4>${asks.map(p => `<div class="wr-row" style="--c:${course(task(p.taskId).courseId).color}"><i></i><b>${esc(task(p.taskId).title)}</b><span>${p.date === key ? '' : prettyDate(p.date) + ' '}${fmt(toMin(p.start))} – ${fmt(toMin(p.end))}</span>
+      <button class="primary sm" data-act="wrapCi" data-pin="${p.id}" data-did="1">✓ Did it</button><button class="ghost sm" data-act="wrapCi" data-pin="${p.id}">Didn't</button></div>`).join('')}</section>` : ''}
+    <section class="setsec"><h4>✓ Got done</h4>${[...fin.map(t => row(t, '🎉 finished')), ...Object.entries(by).filter(([id]) => task(id) && !fin.includes(task(id))).map(([id, m]) => row(task(id), `${dur(m)} · ${dur(leftMin(task(id)))} to go`))].join('') || '<div class="empty">Nothing logged yet.</div>'}</section>
+    ${Object.keys(moved).length ? `<section class="setsec"><h4>↪ Moved</h4>${Object.entries(moved).map(([id, m]) => row(task(id), `${dur(m)} re-planned.${nextBlockText(id)}`)).join('')}</section>` : ''}
+    ${goals.length ? `<section class="setsec"><h4>🎯 Goals left this week</h4>${goals.map(({ g, l }) => `<div class="gline" data-act="wrapGoal" data-gid="${g.id}" data-line="${esc(l)}"><span class="ck"></span><span>${esc(l)} <em class="muted sm">${esc(g.name)}</em></span></div>`).join('')}</section>` : ''}
+    <section class="setsec"><h4>☀ Tomorrow, ${prettyDate(tmr)}</h4>${off ? '<div class="empty">☾ Day off. Rest up.</div>' : digestLines(tmr, true).filter(l => !l.startsWith('🎯')).map(l => `<div class="wr-line">${esc(l)}</div>`).join('')}</section>
+    <div class="actions"><button class="ghost" data-act="wrapDayOff">${off ? 'Make tomorrow a study day' : 'Take tomorrow off'}</button><span class="grow"></span><button class="primary" data-act="wrapDone">🌙 Good night</button></div>`, true);
+  $('#modalCard').scrollTop = sc;
+}
+
+/* =========================================================
+   Grades
+   ========================================================= */
+// "88", "88%" or "42/50" → a percentage
+function parseScore(v) {
+  const x = String(v ?? '').trim(); if (!x) return null;
+  const f = x.match(/^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)$/);
+  const n = f ? (+f[2] ? +f[1] / +f[2] * 100 : NaN) : /^\d+(?:\.\d+)?\s*%?$/.test(x) ? parseFloat(x) : NaN;
+  return Number.isFinite(n) && n <= 200 ? Math.round(n * 10) / 10 : null;
+}
+const pct = n => `${Math.round(n * 10) / 10}%`;
+const gradeTasks = c => state.tasks.filter(t => t.courseId === c.id && isDeadline(t)).sort((a, b) => dueAbs(a) - dueAbs(b));
+function gradeOf(c) {
+  const items = [...gradeTasks(c), ...(c.gradeItems || [])].filter(x => x.weight > 0);
+  const graded = items.filter(x => x.score != null), open = items.filter(x => x.score == null);
+  const W = graded.reduce((a, x) => a + x.weight, 0), P = graded.reduce((a, x) => a + x.weight * x.score, 0);
+  const listed = items.reduce((a, x) => a + x.weight, 0), whole = Math.max(100, listed), rest = whole - W;
+  const target = c.target ?? 90, cur = W ? P / W : null;
+  const need = rest > 0.01 ? (target * whole - P) / rest : null;
+  const best = (P + rest * 100) / whole;
+  // what the biggest thing left needs, if everything else goes like it has so far
+  const big = open.filter(x => isTest(x.type) || !x.type).sort((a, b) => b.weight - a.weight)[0] || open.sort((a, b) => b.weight - a.weight)[0];
+  const bigNeed = big && cur != null && rest - big.weight > 0.01 ? (target * whole - P - cur * (rest - big.weight)) / big.weight : null;
+  return { W, cur, listed, rest, target, need, best, big, bigNeed, final: P / whole };
+}
+function gradeSummary(c) {
+  const g = gradeOf(c), word = n => n <= 0 ? 'already covered' : n > 100 ? `${pct(n)}, more than 100` : pct(n);
+  let line;
+  if (!g.listed) line = 'Add the % of grade for each item to see where you stand.';
+  else if (g.need == null) line = `All graded. Final grade: <b>${pct(g.final)}</b>.`;
+  else if (g.need <= 0) line = `You've already locked in ${g.target}%. 🎉`;
+  else if (g.need > 100) line = `${g.target}% is out of reach without extra credit. The best you can still get is <b>${pct(g.best)}</b>.`;
+  else line = `You need an average of <b>${pct(g.need)}</b> on the remaining ${pct(g.rest)} of the grade to get ${g.target}%.`;
+  if (g.need > 0 && g.need <= 100 && g.big && g.bigNeed != null) line += ` If the rest goes like it has so far, that means <b>${word(g.bigNeed)}</b> on ${esc(g.big.title)}.`;
+  return `<div class="gr-now"><b>${g.cur == null ? '–' : pct(g.cur)}</b><span>${g.cur == null ? 'no scores yet' : `so far, on ${pct(g.W)} of the grade`}</span></div>
+    <p>${line}${g.listed && Math.abs(g.listed - 100) > 0.5 ? ` <span class="muted">The items here add up to ${pct(g.listed)}${g.listed < 100 ? '; the rest counts as still to come' : ', so I\'m scaling to that'}.</span>` : ''}</p>`;
+}
+function gradesModal() {
+  const sc = $('#modal').classList.contains('hidden') ? 0 : $('#modalCard').scrollTop;
+  const row = (x, kind, c) => `<div class="gr-row" data-kind="${kind}" data-id="${x.id}" data-cid="${c.id}">
+      ${kind === 'task' ? `<span class="gr-t" title="${esc(x.title)}">${TYPES[x.type].icon} ${esc(x.title)}</span><span class="muted sm">${prettyDate(x.due)}</span>` : `<input type="text" data-gr="title" value="${esc(x.title)}" placeholder="e.g. Participation"><span class="muted sm">extra</span>`}
+      <input type="number" data-gr="weight" min="0" max="100" step="0.5" value="${x.weight ?? ''}" placeholder="–" aria-label="Percent of grade"><span class="unit">%</span>
+      <input type="text" data-gr="score" value="${x.score ?? ''}" placeholder="${x.done ? 'score?' : '–'}" aria-label="Score">
+      ${kind === 'task' ? '<span></span>' : '<button class="x" data-act="grDel" title="Remove">✕</button>'}</div>`;
+  openModal(`<h2>📊 Grades</h2>
+    <p class="lead">Put in what each thing is worth and your score (88 or 42/50). I'll work out where you stand and what you need on what's left.</p>
+    ${state.courses.map(c => `<section class="setsec gr" data-cid="${c.id}" style="--c:${c.color}">
+      <div class="gr-h"><i></i><h4>${esc(c.name || 'Untitled course')}</h4><span class="grow"></span><span class="unit">Aiming for</span><input type="number" data-gr="target" min="0" max="110" value="${c.target ?? 90}" aria-label="Target grade"><span class="unit">%</span></div>
+      <div class="gr-sum">${gradeSummary(c)}</div>
+      ${gradeTasks(c).length + (c.gradeItems || []).length ? '<div class="gr-row gr-head"><span>Item</span><span></span><span>Worth</span><span></span><span>Score</span><span></span></div>' : ''}
+      ${gradeTasks(c).map(t => row(t, 'task', c)).join('')}${(c.gradeItems || []).map(x => row(x, 'extra', c)).join('')}
+      <button class="ghost sm" data-act="grAdd" data-cid="${c.id}">+ Add something not in the planner</button></section>`).join('') || '<div class="empty">Add a course first, then its grades show up here.</div>'}
+    <div class="actions"><span class="grow"></span><button class="primary" data-act="close">Done</button></div>`, true);
+  $('#modalCard').scrollTop = sc;
+}
+document.addEventListener('change', e => {
+  const k = e.target.dataset?.gr; if (!k) return;
+  const c = state.courses.find(x => x.id === e.target.closest('[data-cid]').dataset.cid); if (!c) return;
+  if (k === 'target') c.target = e.target.value === '' ? 90 : clamp(Number(e.target.value) || 0, 0, 110);
+  else {
+    const r = e.target.closest('.gr-row'), x = r.dataset.kind === 'task' ? task(r.dataset.id) : c.gradeItems.find(i => i.id === r.dataset.id); if (!x) return;
+    if (k === 'title') x.title = e.target.value.trim();
+    else if (k === 'weight') { x.weight = e.target.value === '' ? null : clamp(Number(e.target.value) || 0, 0, 100); e.target.value = x.weight ?? ''; }
+    else {
+      const v = parseScore(e.target.value);
+      if (e.target.value.trim() && v == null) { toast('Write the score like 88 or 42/50'); e.target.value = x.score ?? ''; return; }
+      x.score = v; e.target.value = v ?? '';
+    }
+  }
+  save();
+  $(`.gr[data-cid="${c.id}"] .gr-sum`).innerHTML = gradeSummary(c);
+});
+
+/* =========================================================
+   Desktop app: tray, start with Windows, automatic backups
+   ========================================================= */
+const tauriInvoke = window.__TAURI__?.core?.invoke;
+const desktop = !!tauriInvoke;
+const AUTO_KEY = 'studyscape.autobackup', DT_KEY = 'studyscape.desktop';
+const dtPrefs = (() => { try { return JSON.parse(localStorage.getItem(DT_KEY)) || {}; } catch { return {}; } })();
+const saveDt = () => localStorage.setItem(DT_KEY, JSON.stringify(dtPrefs));
+let autoErr = '';
+const lastAuto = () => Number(localStorage.getItem(AUTO_KEY)) || 0;
+const recentAutoBackup = () => desktop && !autoErr && Date.now() - lastAuto() < 3 * 864e5;
+const worthKeeping = () => !loadIssue && !state.demo && (state.tasks.length || state.courses.length);
+// one file per day, refreshed every few hours while the app is open; the app keeps the newest 14
+async function autoBackup() {
+  if (!desktop || !worthKeeping()) return;
+  const last = lastAuto();
+  if (ymd(new Date(last)) === todayStr() && Date.now() - last < 3 * 3600e3) return;
+  try {
+    await tauriInvoke('save_backup', { name: `studyscape-${todayStr()}.json`, contents: JSON.stringify(state) });
+    localStorage.setItem(AUTO_KEY, String(Date.now())); autoErr = '';
+  } catch (e) { autoErr = String(e?.message || e); }
+}
+// an extra copy right before something replaces the whole planner
+function safetyCopy(why) {
+  if (!desktop || !worthKeeping()) return;
+  const d = new Date();
+  tauriInvoke('save_backup', { name: `studyscape-${todayStr()}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}-before-${why}.json`, contents: JSON.stringify(state) })
+    .catch(e => { autoErr = String(e?.message || e); });
+}
+const goodCopy = () => { try { const g = JSON.parse(localStorage.getItem(GOOD_KEY)); return g?.data?.availability ? g : null; } catch { return null; } };
+function recoverBanner() {
+  const g = goodCopy();
+  return `<div class="banner warn"><span>⚠ Your saved planner couldn't be read. Nothing has been overwritten. Choose how to get it back. Changes you make before that aren't saved.</span><span class="grow"></span>
+    ${g ? `<button class="primary sm" data-act="recoverGood">Restore copy from ${prettyDate(ymd(new Date(g.at)))}</button>` : ''}
+    <button class="${g ? 'ghost' : 'primary'} sm" data-act="recoverBackup">Use a backup</button>
+    <button class="ghost sm" data-act="saveDamaged">Download the damaged file</button><button class="ghost sm" data-act="recoverFresh">Start over</button></div>`;
+}
+function desktopBanner() {
+  if (!desktop || state.demo || dtPrefs.asked || dtPrefs.auto !== false) return '';
+  return `<div class="banner"><span>🔔 Start Studyscape when you turn on your computer? It waits quietly by the clock, so reminders always reach you.</span><span class="grow"></span>
+    <button class="ghost sm" data-act="autoNo">No thanks</button><button class="primary sm" data-act="autoYes">Turn on</button></div>`;
+}
+const chk = (key, on, title, sub) => `<label class="chk"><input type="checkbox" data-dt="${key}" ${on ? 'checked' : ''}><span><b>${title}</b><small>${sub}</small></span></label>`;
+const appSettings = sec => sec('Running in the background',
+  chk('tray', dtPrefs.tray !== false, 'Keep running when I close the window', 'Studyscape waits by the clock so reminders keep coming. Click its icon to open it. Right-click the icon and choose Quit to close it fully.')
+  + chk('auto', !!dtPrefs.auto, 'Start when I turn on my computer', 'It starts quietly by the clock, without opening a window.'));
+const autoBackupSettings = sec => desktop ? sec('Automatic backups', `<div id="autoList" class="hint">Looking for backups…</div>
+    <div class="actions" style="margin-top:8px"><button type="button" class="ghost" data-act="openBackups">📂 Open backup folder</button></div>`,
+  'A dated copy is saved every day you use the app, and the newest 14 are kept.') : '';
+async function fillDesktopSettings() {
+  const el = $('#autoList'); if (!el) return;
+  try {
+    const list = await tauriInvoke('list_backups');
+    el.innerHTML = (autoErr ? `<div class="tag risk">Last backup failed: ${esc(autoErr)}</div>` : '') + (list.length ? list.slice(0, 20).map(n => {
+      const m = n.match(/^studyscape-(\d{4}-\d{2}-\d{2})(?:-(\d{2})(\d{2})\d{2}-before-(\w+))?\.json$/); if (!m) return '';
+      const why = { import: 'before an import', erase: 'before erasing', sample: 'before loading sample data', term: 'before ending a term', restore: 'before a restore' }[m[4]];
+      return `<div class="actions" style="margin-top:4px"><span>💾 ${prettyDate(m[1])}${m[2] ? ` ${fmt(+m[2] * 60 + +m[3])}, ${why || 'extra copy'}` : ''}</span><span class="grow"></span><button type="button" class="ghost sm" data-act="restoreAuto" data-name="${esc(n)}">Restore</button></div>`;
+    }).join('') : 'No backups yet. The first one is saved once you have your own courses or deadlines.');
+  } catch (e) { el.textContent = `Couldn't read the backup folder: ${e?.message || e}`; }
+}
+async function setDesktopPref(k, on) {
+  try {
+    if (k === 'tray') { await tauriInvoke('set_tray', { on }); dtPrefs.tray = on; }
+    else { dtPrefs.auto = await tauriInvoke('set_autostart', { on }); dtPrefs.asked = true; }
+    saveDt();
+  } catch (e) { toast(`Couldn't change that: ${e?.message || e}`); }
+}
+async function startDesktop() {
+  if (!desktop) return;
+  try {
+    await tauriInvoke('set_tray', { on: dtPrefs.tray !== false });
+    dtPrefs.auto = await tauriInvoke('get_autostart'); saveDt(); renderBanner();
+  } catch { }
+  // the first time the window closes to the tray, say where it went
+  window.__TAURI__.event?.listen('to-tray', () => {
+    if (dtPrefs.told) return;
+    dtPrefs.told = true; saveDt(); sysNotify('Studyscape is still running', 'It\'s by the clock so your reminders keep coming. Right-click the icon there to quit.', 'tray');
+  });
+  autoBackup(); setInterval(autoBackup, 10 * 60_000);
+}
+
+Object.assign(actions, {
+  focusS: el => { const s = findSession(el.dataset.id); if (s) startFocus(s); },
+  focusExit: () => endFocus(true),
+  focusFull: () => { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.().catch(() => toast('Full screen isn\'t available here')); },
+  focusMore: () => {
+    const p = pinById(focus?.id); if (!p) return;
+    const en = toMin(p.end) + 15, t = task(p.taskId);
+    if (en > 1440) return toast('That would run past midnight');
+    if (dayNum(p.date) * 1440 + en > dueAbs(t)) return toast(`That's past ${isTest(t.type) ? 'when it starts' : 'when it\'s due'}`);
+    p.end = hm(en); save(); render();
+  },
+  focusDone: () => {
+    const p = pinById(focus?.id); if (!p) return;
+    const m = p.date === todayStr() ? nowMin() : toMin(p.end);
+    if (m - toMin(p.start) < 5) { state.pins = state.pins.filter(x => x !== p); save(); endFocus(); render(); return toast('Less than 5 minutes, so nothing was logged. The block is planned again.'); }
+    p.end = hm(m); remState.fired['ci|' + p.id] = nowAbs(); saveRem(); save(); render();
+  },
+  wrapUp: () => wrapModal(),
+  wrapCi: el => {
+    const p = pinById(el.dataset.pin); if (!p) return wrapModal();
+    if (el.dataset.did) logPin(p); else { state.pins = state.pins.filter(x => x.id !== p.id); noteMoved(p.taskId, p.date, toMin(p.start), toMin(p.end)); }
+    save(); render(); wrapModal();
+  },
+  wrapGoal: el => { actions.toggleGoal(el); wrapModal(); },
+  wrapDayOff: () => { actions.toggleDay({ dataset: { day: ymd(addDays(new Date(), 1)) } }); wrapModal(); },
+  wrapDone: () => { remState.fired['w|' + todayStr()] = nowAbs(); saveRem(); closeModal(); toast('🌙 Good night. Tomorrow\'s plan is ready.'); },
+  grades: () => gradesModal(),
+  grAdd: el => { const c = state.courses.find(x => x.id === el.dataset.cid); (c.gradeItems ||= []).push({ id: uid(), title: '', weight: null, score: null }); save(); gradesModal(); $$(`.gr[data-cid="${c.id}"] [data-gr=title]`).pop()?.focus(); },
+  grDel: el => { const r = el.closest('.gr-row'), c = state.courses.find(x => x.id === r.dataset.cid); c.gradeItems = c.gradeItems.filter(x => x.id !== r.dataset.id); save(); gradesModal(); },
+  autoYes: async () => { await setDesktopPref('auto', true); renderBanner(); if (dtPrefs.auto) toast('🔔 Studyscape will start with your computer'); },
+  autoNo: () => { dtPrefs.asked = true; saveDt(); renderBanner(); },
+  openBackups: () => tauriInvoke('open_backups').catch(e => toast(`Couldn't open the folder: ${e?.message || e}`)),
+  restoreAuto: async el => {
+    if (!confirm('Replace your planner with this backup? A copy of what you have now is saved first.')) return;
+    try {
+      const s = JSON.parse(await tauriInvoke('read_backup', { name: el.dataset.name }));
+      if (!s.availability || !Array.isArray(s.tasks)) throw new Error('not a Studyscape backup');
+      safetyCopy('restore'); adopt(migrate(s)); state.missed = []; save(); closeModal(); toast('Backup restored');
+    } catch (e) { toast(`Couldn't restore that one: ${e?.message || e}`); }
+  },
+  recoverGood: () => { const g = goodCopy(); if (!g) return; adopt(migrate(g.data)); save(); render(); toast('Your planner is back'); },
+  recoverBackup: () => { ui.setTab = 'data'; settingsModal(); },
+  recoverFresh: () => { if (confirm('Start with an empty planner? The damaged file stays stored separately on this computer.')) { adopt(blank()); state.availability = demo().availability; save(); render(); } },
+  saveDamaged: () => {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([localStorage.getItem(STORE) || ''], { type: 'application/json' }));
+    a.download = 'studyscape-damaged.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  },
+});
+
 /* ---------- go ---------- */
 render();
+releaseHeld();
 checkReminders();
+startDesktop();
 syncBadge();
 if (sync.gistId) setTimeout(() => pushSync(), 3000);   // catch up on open (e.g. after a restart)
 setInterval(() => { if ($('#pop').classList.contains('hidden') && $('#modal').classList.contains('hidden') && !drag) render(); }, 60_000);

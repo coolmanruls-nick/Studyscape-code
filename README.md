@@ -6,6 +6,9 @@
 4. Open Studyscape from the Start menu
 - Updates itself: when a new version is out, Studyscape asks to update next time you open it
 - Your planner is saved only on your computer, updates never touch it
+- Closing the window keeps it running by the clock so reminders still come (right-click the icon, then Quit, to close it fully)
+- Can start with your computer (Settings, App)
+- Saves a backup every day in Documents\Studyscape Backups (newest 14 kept, restore them in Settings, Data)
 - Starts with sample data so you can see how it works, click "Start fresh" to use your own
 # NO INSTALL
 - Download the code (green "Code" button, then "Download ZIP"), unzip, and DOUBLE CLICK Studyscape.html
@@ -31,6 +34,10 @@
 - Assignments and projects:
     - Due time
     - Total "work session time"
+    - Milestones: split big work into steps with their own dates and hours, planned in order ("Suggest milestones" fills them in)
+- Any deadline:
+    - How much it matters: % of grade or Low / Normal / High, bigger things get earlier spots
+    - Can repeat every week or every 2 weeks (Problem Set 5, 6, 7...), change or delete the later ones together
 - Quizzes and Exams:
     - NOT a due time, just a marker for the date/start time of the test
     - How much study time is wanted before it
@@ -53,6 +60,9 @@
     - Term span
 - Free time:
     - Windows for each day of the week
+- Quick add:
+    - Type one line like "Bio quiz Friday 10am, 3h study, 5%" and the form fills itself in
+    - Add "every week" to repeat it
 - Syllabus quick-add:
     - Paste a list of dates from a syllabus, turns them all into deadlines at once
     - Understands lots of date styles (2026-02-14, Feb 14, 14 Feb, 2/14) and times
@@ -117,6 +127,19 @@
 - "Ask me later": ended block stays on the calendar as a striped box with a "?" to answer anytime
 - Blocks lock in place once they start (even if the laptop was asleep)
 - "Finished it" also on a study block's popup and Up Next card to finish early (assignments/projects only)
+# FOCUS MODE
+- "Start now" / "Focus" on a study block: full-screen timer with the task, milestone and goals
+- Starting early moves the block to now
+- +15 min or "I'm done early", ends straight into the check-in
+- Reminders that can wait are held until you leave
+# EVENING WRAP-UP
+- Pops up at 9 PM (change or turn off in settings), or the "Wrap up" button after 5 PM
+- What got done, what moved, goals left, a look at tomorrow
+- Answer leftover check-ins or take tomorrow off
+# GRADES
+- Enter what each thing is worth and your score (88 or 42/50)
+- Shows your average so far and what you need on the rest to hit your target
+- Add things that aren't in the planner (participation, homework...)
 # PUSH AHEAD
 - Something came up? "Push ahead" on any event or study block (and "Push" on Up Next)
 - 1 hour is the default, also 15m, 30m, 2h, 3h, Tomorrow, or an exact time
@@ -165,9 +188,10 @@
     - If you just want a concrete file of calendar (NO CHANGES UPDATE TO PHONE UNLESS REDOWNLOAD)
 - Optional online backup of all data
 # SETTINGS
-- Organized in tabs: Study plan, Reminders, Calendar, Balance, Data
+- Organized in tabs: Study plan, Reminders, Calendar, Balance, Data (plus App in the desktop app)
 # DATA
-- All data is saved in your own browser
+- All data is saved on your own computer
+- If the saved data ever gets damaged, nothing is overwritten and you choose how to restore it
 - No account, no server, no install
 - Export and import backups
 - Backup reminder: gentle nudge if you haven't backed up in 30 days
@@ -176,5 +200,6 @@
 # SHORTCUTS
 <- or ->: To change week
 T: Today
-N: New
+N or Q: New (starts in quick add)
+G: Grades
 M: Month view
