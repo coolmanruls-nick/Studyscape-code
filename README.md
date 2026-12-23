@@ -22,6 +22,9 @@
   (changeable in settings)
 - Dynamically mixes subjects, makes sure your aren't stuck on one subject
 - Splits work into sessions (max length is adjustable in settings)
+- Daily limit: never plans more than 3h of study on one day (changeable or off in settings)
+    - Classes and events don't count, and blocks you place yourself can go over
+    - If something won't fit, it asks: go over on one day, or leave it short
 - Leaves gaps for classes (before and after)
 - Can mark a whole day off, adjusts to chosen day
 - Can select "Can't make it" on a session
@@ -150,9 +153,18 @@
 - Button at the top: are you doing School or Life stuff right now?
 - Life stuff: pick a label (Gym, Work, Family...) and how long (30 min, 1 hour, 2 hours, until tonight)
     - Study moves out of the way and study reminders pause
-- "Done for today": clears the rest of today's study
+- "Rough day": see below
 - School: back to the plan
 - Picks itself automatically based on your free time windows
+# ROUGH DAY
+- Tired or burnt out? "Rough day" on Up Next (or in the School/Life button) clears tonight in one tap
+- Shows what happens to the work:
+    - Spread out gently: moved to later days, never past your daily limit
+    - Let go: study for a quiz or exam more than 3 days away, up to a quarter of its study time
+- "Keep it all" lets nothing go, "Change" lets you pick
+- Let go study never counts as studied, and can be added back from the quiz or exam
+- Undo until midnight
+- "Didn't get to it" follows the same rules
 # AVOIDING BURNOUT
 - Load meter: Light / Normal / Heavy for every day and the whole week
     - Warns if next week is heavy before it hits

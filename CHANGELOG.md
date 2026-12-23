@@ -5,6 +5,20 @@ Every GitHub release shows its notes from this file, and so does the "Update ava
 
 <!-- To add notes for the next version: add a "## vX.Y.Z · date" section at the top, then run .\release.ps1 -->
 
+## v1.0.5 · Dec 22, 2026
+
+**Rough day**
+- Tired or burnt out? Tap 🌙 Rough day to clear tonight. It's on Up Next and in the School/Life button, and replaces "Done for today".
+- It shows where the work goes: spread out over later days, or let go if it's study for a quiz or exam more than 3 days away.
+- Study you let go never counts as studied, and you can add it back. Changed your mind? Undo works until midnight.
+
+**Daily limit**
+- The planner now stops at 3 hours of study a day, so a bad day has somewhere to go. Change it or turn it off in Settings → Study plan.
+- If something won't fit, it asks before going over.
+
+**Gentler "Didn't get to it"**
+- Missed blocks spread out under your limit instead of piling onto a full day. Study for a test that's a while away can be let go.
+
 ## v1.0.4 · Dec 21, 2026
 
 **Always there for reminders**

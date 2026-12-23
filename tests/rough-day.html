@@ -1,0 +1,142 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Studyscape tests: rough day</title>
+<style>body{font:14px/1.5 system-ui;margin:24px;background:#0b0d1a;color:#e8e9f5}li.f{color:#fb7185}li.p{color:#6ee7b7}iframe{position:fixed;left:-3000px;width:1300px;height:850px}</style>
+<h1>Rough day tests</h1><p id="sum">Running…</p><ol id="out"></ol>
+<script>
+/* Each test gets its own copy of the app in a hidden frame, with storage kept in memory and a fixed clock,
+   so nothing here can read or change a real planner. */
+const NOW = '2026-12-09T16:00:00';   // a Wednesday
+let html, js;
+async function boot({ now = NOW, saved = null } = {}) {
+  html ||= (await (await fetch('../Studyscape.html', { cache: 'no-store' })).text()).replace(/<link[^>]*(googleapis|gstatic|icon)[^>]*>/g, '').replace('<head>', '<head><base href="../">');
+  js ||= (await (await fetch('../app.js', { cache: 'no-store' })).text()).replace(/<\/script/g, '<\\/script');
+  document.querySelector('iframe')?.remove();
+  const f = document.createElement('iframe'); document.body.append(f);
+  const pre = `<script>
+    { const m = new Map(); const mem = { getItem: k => m.has(k) ? m.get(k) : null, setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k), clear: () => m.clear() };
+      Object.defineProperty(window, 'localStorage', { value: mem });
+      const saved = ${JSON.stringify(saved && JSON.stringify(saved)).replace(/</g, '\\u003c')}; if (saved) mem.setItem('studyscape.v1', saved);
+      const D = Date; window.__now = new D('${now}').getTime();
+      window.Date = class extends D { constructor(...a) { a.length ? super(...a) : super(window.__now); } static now() { return window.__now; } };
+      window.confirm = () => true; }
+  <\/script>`;
+  const d = f.contentDocument; d.open();
+  d.write(html.replace(/<script src="app\.js[^>]*><\/script>/, () => `${pre}<script>${js}<\/script>`)); d.close();
+  const w = f.contentWindow;
+  for (let i = 0; i < 100; i++) { try { if (w.eval('typeof startDesktop === "function" && !!plan.sessions')) break; } catch { } await new Promise(r => setTimeout(r, 20)); }
+  w.eval(`var T = re => state.tasks.find(t => re.test(t.title)), D = n => ymd(addDays(new Date(), n)), days = [...Array(24)].map((_, i) => D(i)),
+    planned = k => plan.sessions.filter(s => s.date === k).reduce((a, s) => a + s.end - s.start, 0),
+    gone = () => state.tasks.reduce((a, t) => a + (t.letGo || 0), 0),
+    shown = () => !!document.querySelector('#replan.show'), bannerText = () => $('#banner').textContent,
+    click = text => { const b = [...$$('#replan button'), ...$$('button')].find(b => b.textContent.includes(text)); if (!b) throw new Error('no button: ' + text); b.click(); },
+    over = () => days.filter(k => studyOn(plan, k) > 180),
+    snap = () => JSON.stringify([plan.sessions.map(s => [s.taskId, s.date, s.start, s.end]), state.pins, state.log, state.life || [], state.moved || [], state.tasks.map(t => t.letGo || 0)]),
+    pin = (t, k, a, b) => { const p = { id: uid(), taskId: t.id, date: k, start: a, end: b, auto: true }; state.pins.push(p); save(); render(); return p; },
+    miss = p => actions.ciMiss({ dataset: { pin: p.id }, closest: () => null }); state.demo = false; render();`);
+  return w;
+}
+const list = [];
+const test = (name, code, opt) => list.push({ name, code, opt });
+
+/* ---- Daily limit ---- */
+test('no planned day goes over 3h', `eq(over(), [])`);
+test('sample planner still fits', `eq(plan.risk, {})`);
+test('study already logged today counts', `state.log.push({id:'x',taskId:T(/Lab/).id,date:D(0),start:'08:00',end:'10:30'}); render(); ok(planned(D(0)) <= 30, planned(D(0)))`);
+test('pins may go over, planner adds nothing there', `pin(T(/Final/), D(1), '16:00', '21:00'); eq(plan.sessions.filter(s => s.date === D(1) && !s.pinned).length, 0)`);
+test('no limit plans like before', `state.settings.dayLimit = 0; render(); ok(over().length > 0); ok(limitFor(D(0)) === Infinity)`);
+test('raising one day only raises that day', `state.overLimit = {[D(1)]: 60}; render(); ok(studyOn(plan, D(1)) <= 240); eq(over().filter(k => k !== D(1)), [])`);
+test('old save gets the limit and is told once', `eq(state.settings.dayLimit, 180); ok(/3h of study a day/.test(bannerText())); click('OK'); ok(!/3h of study a day/.test(bannerText()))`, { old: true });
+test('starting fresh is not told', `adopt(blank()); render(); ok(state.limitSeen); eq(state.settings.dayLimit, 180)`);
+test('setting is saved', `ui.setTab = 'plan'; settingsModal(); const s = $('[name=dayLimit]'); s.value = '240'; s.dispatchEvent(new Event('change', {bubbles: true})); eq(state.settings.dayLimit, 240); eq(s.options.length, 16)`);
+
+/* ---- Letting study go ---- */
+test('assignments can never be let go', `const l = T(/Lab/); letGo(l, 60); eq(l.letGo || 0, 0); eq(suggestLetGo(l, 60), 0)`);
+test('far test is suggested', `eq(suggestLetGo(T(/Final/), 60), 60)`);
+test('3 days away is not, 4 days is', `const q = T(/Quiz 4/); q.due = D(3); eq(suggestLetGo(q, 30), 0); q.due = D(4); eq(suggestLetGo(q, 30), 30)`);
+test('stops at a quarter over many bad days', `const f = T(/Final/); for (let i = 0; i < 6; i++) letGo(f, suggestLetGo(f, 60)); eq(f.letGo, 180)`);
+test('never counted as studied', `const f = T(/Final/), a = loggedMin(f.id), b = leftMin(f); letGo(f, 60); eq(loggedMin(f.id), a); eq(leftMin(f), b - 60)`);
+test('adding it back', `const f = T(/Final/), b = leftMin(f); letGo(f, 60); letGo(f, -90); eq(f.letGo, 0); eq(leftMin(f), b)`);
+test('hours lowered below what was let go', `const f = T(/Final/); f.letGo = 180; f.hours = 1; eq(leftMin(f), 0); render()`);
+test('form shows it and adds it back', `const f = T(/Final/); letGo(f, 60); save(); render(); ok($('#deadlines').textContent.includes('1h let go')); taskModal(f.id); click('Add it back'); eq(f.letGo, 0); $('#taskForm').requestSubmit(); eq(f.letGo, 0)`);
+
+/* ---- Rough day ---- */
+test('tonight is cleared', `ok(planned(D(0)) > 0); roughDay(); eq(planned(D(0)), 0); eq(currentMode().kind, 'off'); ok(shown())`);
+test('no later day over the limit after a rough day', `roughDay(); eq(over(), []); applyReplan(false); eq(over(), [])`);
+test('ignoring the card lets nothing go', `roughDay(); eq(gone(), 0)`);
+test('keep it all lets nothing go', `pin(T(/Final/), D(0), '17:00', '18:00'); roughDay(); click('Keep it all'); eq(gone(), 0); ok(!shown())`);
+test('sounds good lets the suggested study go', `pin(T(/Final/), D(0), '17:00', '18:00'); roughDay(); ok($('#replan').textContent.includes('Let go')); const n = state.replan.items.filter(x => x.act === 'letgo').reduce((a, x) => a + x.min, 0); ok(n > 0); click('Sounds good'); eq(gone(), n); ok(!shown())`);
+test('change flips a test but never an assignment', `pin(T(/Final/), D(0), '17:00', '18:00'); roughDay(); click('Change'); eq($$('#replan [data-act=rpFlip]').filter(b => !isTest(task(state.replan.items[+b.dataset.i].taskId).type)).length, 0); ok($$('#replan [data-act=rpFlip]').length > 0); const i = state.replan.items.findIndex(x => x.taskId === T(/Final/).id && x.act === 'letgo'); $('#replan [data-act=rpFlip][data-i="' + i + '"]').click(); click('Sounds good'); eq(T(/Final/).letGo || 0, 0)`);
+test('half-done block keeps its time', `state.log = state.log.filter(l => l.date !== D(0)); pin(T(/Final/), D(0), '15:30', '17:00'); roughDay(); eq(state.log.filter(l => l.date === D(0)).map(l => [l.start, l.end]), [['15:30', '16:00']])`);
+test('undo brings back the same plan', `pin(T(/Final/), D(0), '15:30', '17:00'); const a = snap(); roughDay(); applyReplan(false); ok(snap() !== a); undoRough(); eq(snap(), a)`);
+test('undo keeps things done since', `roughDay(); applyReplan(false); state.tasks.push({id:'new',title:'New thing',type:'assignment',courseId:'',due:D(9),dueTime:'23:59',hours:1}); state.log.push({id:'later',taskId:T(/Lab/).id,date:D(0),start:'09:00',end:'09:30'}); save(); render(); undoRough(); ok(task('new')); ok(state.log.some(l => l.id === 'later'))`);
+test('tapped twice', `pin(T(/Final/), D(0), '17:00', '18:00'); roughDay(); applyReplan(false); const n = gone(); roughDay(); eq(gone(), n); eq(lifeBlocks(D(0)).filter(b => b.kind === 'off').length, 1); ok(!shown())`);
+test('nothing left today', `state.log.push({id:'x',taskId:T(/Final/).id,date:D(0),start:'09:00',end:'12:00'}); render(); eq(planned(D(0)), 0); roughDay(); ok(!shown()); eq(currentMode().kind, 'off')`);
+test('past midnight: card and undo are gone, plan is back', `roughDay(); ok(shown()); window.__now += 17 * 3600e3; render(); ok(!shown()); ok(!canUndoRough()); ok(planned(D(0)) > 0)`);
+test('choosing School again undoes it', `const a = snap(); roughDay(); actions.modeSchool(); eq(snap(), a); ok(!shown())`);
+test('up next rests and offers undo', `ok($('#nextCard').textContent.includes('Rough day')); roughDay(); applyReplan(false); ok($('#nextCard').textContent.includes('Resting tonight')); $('#nextCard [data-act=undoRough]').click(); ok(!$('#nextCard').textContent.includes('Resting'))`);
+test('card survives closing the app', `roughDay(); state = load(); render(); ok(shown())`);
+test('with no limit the limit line is left out', `state.settings.dayLimit = 0; render(); roughDay(); ok(!$('#replan').textContent.includes('limit')); applyReplan(false)`);
+
+/* ---- Missed blocks ---- */
+test('missed assignment: moved, no card', `const p = pin(T(/Essay/), D(0), '14:00', '15:00'); miss(p); ok(!shown()); ok(/moved to/i.test($('#toast').textContent), $('#toast').textContent)`);
+test('missed far test: offers letting go, does not do it', `const p = pin(T(/Final/), D(0), '14:00', '15:00'); miss(p); ok(shown()); eq(gone(), 0); click('Let it go'); eq(T(/Final/).letGo, 60); ok(!shown())`);
+test('missed far test: keeping it', `const p = pin(T(/Final/), D(0), '14:00', '15:00'), b = leftMin(T(/Final/)); miss(p); $('#replan .primary').click(); eq(gone(), 0); eq(leftMin(T(/Final/)), b)`);
+test('a miss never pushes a day over', `miss(pin(T(/Final/), D(0), '14:00', '15:00')); eq(over(), []); applyReplan(true); miss(pin(T(/Essay/), D(0), '12:00', '13:00')); eq(over(), [])`);
+test('several missed while away', `state.missed = [['Final','10:00','11:00'],['Essay','11:00','12:00'],['Lab','12:00','12:30']].map(([n,s,e]) => ({taskId: T(new RegExp(n)).id, date: D(0), start: s, end: e})); render(); actions.missedOk(); ok(shown()); eq(state.replan.items.length, 3); ok($('#replan').textContent.includes('While you were away'))`);
+test('a missed block after a rough day keeps the undo', `const p = pin(T(/Final/), D(0), '14:00', '15:00'); roughDay(); applyReplan(false); miss(p); applyReplan(false); ok(canUndoRough())`);
+
+/* ---- Doesn't fit under the limit ---- */
+const TIGHT = `const lab = T(/Lab/); state.tasks = [lab]; state.log = []; lab.due = D(1); lab.hours = 7; save(); render();`;
+test('limit holds until you agree', TIGHT + `ok(plan.risk[lab.id] > 0); eq(over(), [])`);
+test('going over fixes it on one day only', TIGHT + `lab.hours = 6.5; render(); const o = overOption(lab); ok(o, 'no option'); click('Go over'); ok(!plan.risk[lab.id]); eq(Object.keys(state.overLimit), [o.date]); eq(over(), [o.date])`);
+test('leave it short is remembered until it gets worse', TIGHT + `lab.hours = 6.5; render(); click('Leave it short'); ok(!/short/.test(bannerText()), bannerText()); lab.hours = 7; save(); render(); ok(/short/.test(bannerText()))`);
+test('only tests offer let it go', TIGHT + `lab.hours = 6.5; render(); ok(!bannerText().includes('Let it go')); lab.type = 'quiz'; lab.dueTime = '23:00'; save(); render(); click('Let it go'); ok(lab.letGo > 0); ok(!plan.risk[lab.id])`);
+test('no free time at all: the old banner', TIGHT + `state.availability = {0:[],1:[],2:[],3:[],4:[],5:[],6:[]}; save(); render(); eq(overOption(lab), null); ok(/Add free time/.test(bannerText()))`);
+test('never offers to go over on a rough day tonight', TIGHT + `lab.hours = 4; render(); roughDay(); const o = overOption(lab); ok(!o || o.date !== D(0))`);
+
+/* ---- Found by looking at it ---- */
+const LATE = { now: '2026-12-22T22:01:00' };
+test('no false shortage: urgent work goes first when the limit is tight', `eq(plan.risk, {}); pin(T(/Essay/), D(0), '22:05', '23:05'); roughDay(); eq(plan.risk, {}); eq(over(), []); applyReplan(false); eq(plan.risk, {})`, LATE);
+test('no false shortage on any evening', `for (let h = 0; h < 24 * 6; h += 3) { window.__now = new Date(2026, 11, 9, 16).getTime() + h * 3600e3; const fresh = demo(); fresh.demo = false; adopt(fresh); render(); eq(plan.risk, {}); roughDay(); applyReplan(false); eq([h, plan.risk], [h, {}]); eq(over(), []); }`);
+test('one question at a time', `const lab = T(/Lab/); lab.due = D(1); lab.hours = 8; save(); render(); roughDay(); ok(shown()); ok(!/short before/.test(bannerText())); applyReplan(false)`);
+test('rough day button is fully visible on up next', `const b = $('#nextCard [data-act=modeOff]').getBoundingClientRect(), c = $('#nextCard').getBoundingClientRect(); ok(b.width > 40 && b.right <= c.right && b.bottom <= c.bottom, JSON.stringify([b.right, c.right]))`);
+
+/* ---- Found in review ---- */
+const FREE = `for (let d = 0; d < 7; d++) state.availability[d] = [{start: '08:00', end: '23:00'}]; state.courses.forEach(c => c.meetings = []); state.log = []; `;
+test('stays quick when lots of work is short', FREE + `state.tasks = [...Array(40)].map((_, i) => ({id: 't' + i, title: 'Work ' + i, type: i % 2 ? 'exam' : 'assignment', courseId: '', due: D(3 + Math.floor(i * 1.2)), dueTime: '12:00', hours: 8})); save(); render(); state.tasks[0].hours = 9; const t = performance.now(); render(); const ms = performance.now() - t; ok(Object.keys(plan.risk).length > 5); ok(ms < 1500, Math.round(ms) + 'ms')`);
+test('limit is named as the cause, not free time', FREE + `state.tasks = [{id: 'a', title: 'Big one', type: 'assignment', courseId: '', due: D(4), dueTime: '23:59', hours: 28}]; save(); render(); ok(plan.risk.a > 0); ok(!/Not enough free time/.test(bannerText()), bannerText()); ok(/Big one/.test(bannerText())); click('Leave it short'); ok(!/Big one/.test(bannerText()))`);
+test('never suggests a huge day', FREE + `state.tasks = [{id: 'a', title: 'Big one', type: 'assignment', courseId: '', due: D(3), dueTime: '23:59', hours: 20}]; save(); render(); eq(overOption(task('a')), null)`);
+test('ending the rest block undoes the rough day', `pin(T(/Final/), D(0), '17:00', '18:00'); const a = snap(); roughDay(); applyReplan(false); actions.lifeEnd({dataset: {id: state.roughUndo.life}}); eq(snap(), a)`);
+test('ending it later with the card open closes the card', `roughDay(); window.__now += 20 * 60000; actions.lifeEnd({dataset: {id: state.roughUndo.life}}); ok(!shown()); eq(gone(), 0)`);
+test('picking life stuff keeps the rest and the undo', `roughDay(); applyReplan(false); startLife(60, 'Gym'); eq(planned(D(0)), 0); ok(canUndoRough()); eq(currentMode().kind, 'off')`);
+test('same study time is never let go twice', `const f = T(/Final/); state.tasks = [f]; f.due = D(6); state.log = []; save(); render(); const p = pin(f, D(0), '14:30', '16:00'); roughDay(); applyReplan(false); const n = gone(); ok(n > 0); const owed = state.pins.length; miss(p); eq(shown() && state.replan.items.some(x => x.act === 'letgo' && x.min > 90 - Math.min(90, n)), false); if (shown()) applyReplan(false); ok(gone() <= Math.max(n, 90), gone())`);
+test('answering a missed block keeps the open rough card', `const f = T(/Final/), mt = T(/Midterm/); pin(f, D(0), '17:00', '18:00'); const p = pin(mt, D(0), '14:00', '15:00'); roughDay(); const had = state.replan.items.map(x => x.taskId); miss(p); eq(state.replan.kind, 'rough'); had.forEach(id => ok(state.replan.items.some(x => x.taskId === id))); ok($('#replan').textContent.includes('Tonight is cleared'))`);
+test('undo works after changing the type', `const f = T(/Final/); pin(f, D(0), '17:00', '18:00'); roughDay(); applyReplan(false); f.type = 'assignment'; undoRough(); f.type = 'exam'; eq(f.letGo || 0, 0)`);
+test('exam turned into an assignment is spread, not let go', `const f = T(/Final/); pin(f, D(0), '17:00', '18:00'); roughDay(); f.type = 'assignment'; render(); eq(state.replan.items.filter(x => x.taskId === f.id && x.act === 'letgo'), [])`);
+test('letting everything go is not progress', `const f = T(/Final/); state.log = []; letGo(f, 720); eq(taskProgress(f), 0)`);
+test('blocks for work that needs no more time are left out', `const e = T(/Essay/); state.tasks = [e]; state.log = [{id: 'l', taskId: e.id, date: D(-1), start: '08:00', end: '14:00'}]; pin(e, D(0), '17:00', '18:00'); roughDay(); ok(!shown()); eq(currentMode().kind, 'off')`);
+test('change mode does not stick to the next card', `const f = T(/Final/); pin(f, D(0), '17:00', '18:00'); roughDay(); click('Change'); undoRough(); roughDay(); eq($$('#replan [data-act=rpFlip]').length, 0)`);
+
+async function run() {
+  let pass = 0; const failures = [];
+  const eq = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`got ${JSON.stringify(a)}, wanted ${JSON.stringify(b)}`.slice(0, 400)); };
+  const ok = (v, m) => { if (!v) throw new Error('not true' + (m !== undefined ? ': ' + m : '')); };
+  const only = new URLSearchParams(location.search).get('only');
+  for (const t of list.filter(t => !only || t.name.includes(only))) {
+    let err = '';
+    try {
+      let saved = null;
+      if (t.opt?.old) { const s = JSON.parse((await boot()).eval('JSON.stringify(state)')); delete s.settings.dayLimit; delete s.limitSeen; saved = s; }
+      const w = await boot({ saved, now: t.opt?.now }); w.eq = eq; w.ok = ok;
+      await new Promise(r => setTimeout(r, 30)); await w.eval(`(async () => { ${t.code} })()`);
+    } catch (e) { err = e.message; }
+    err ? failures.push(t.name + ': ' + err) : pass++;
+    const li = document.createElement('li'); li.className = err ? 'f' : 'p'; li.textContent = (err ? 'FAIL ' : 'PASS ') + t.name + (err ? ' · ' + err : ''); document.getElementById('out').append(li);
+  }
+  document.querySelector('iframe')?.remove();
+  document.getElementById('sum').textContent = `${pass} passed, ${failures.length} failed`;
+  window.results = { pass, fail: failures.length, failures };
+}
+setTimeout(run);
+</script>
