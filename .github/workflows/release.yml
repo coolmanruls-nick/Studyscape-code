@@ -60,7 +60,7 @@ jobs:
             ${{ steps.notes.outputs.notes }}
 
             ---
-            First time? Download and run the Studyscape setup .exe below. Already installed? Studyscape offers this update the next time you open it.
+            First time? Download and run the Studyscape setup .exe below. Already installed? Click ⬆ Update at the top of Studyscape.
             All patch notes: https://github.com/coolmanruls-nick/Studyscape-code/blob/main/CHANGELOG.md
           releaseDraft: false
           prerelease: false

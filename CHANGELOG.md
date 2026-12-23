@@ -5,6 +5,52 @@ Every GitHub release shows its notes from this file, and so does the "Update ava
 
 <!-- To add notes for the next version: add a "## vX.Y.Z · date" section at the top, then run .\release.ps1 -->
 
+## v1.0.6 · Dec 22, 2026
+
+**Hello and goodbye**
+- The first time you open Studyscape each day, a full-screen greeting tells you what's planned, when you'll be done and what's due next.
+- When your last block of the day is done, it tells you: that's it, you're free.
+- Add your name, or turn either one off, in Settings → Look.
+
+**Your sky**
+- Every 30 minutes you study lights a star, and every 10 stars finish a constellation. Stars never go away, even after a rough day.
+
+**Week recap**
+- Your hours, best day, stars, goals and what you finished, on one card. Find it in ☰ Menu, or in Sunday's greeting.
+
+**Mini window**
+- Shrink Studyscape to a small timer that stays on top of your other windows. It's in ☰ Menu and in focus mode.
+
+**Undo**
+- Press Ctrl+Z to take back the last thing you did, or Ctrl+Y to redo it. Messages have an Undo button too.
+
+**Course icons**
+- Pick an icon for each class in Courses, and it shows on that class's blocks.
+
+**Updates without the popup**
+- The update message no longer opens by itself. When there's a new version, an ⬆ Update button appears in the top bar.
+- Click it to read the patch notes inside Studyscape, then update when you're ready.
+- You can also check from Settings → App.
+
+**A calmer screen**
+- The top bar is shorter: Goals, Grades, Courses, Free time and Phone are now in ☰ Menu.
+- Up Next has fewer buttons. Push, Finished it and Can't make it are behind ⋯.
+- Only the most important notice shows at the top. Tap "+1 more" for the rest.
+- Calendar blocks show the title first and fit more of it. Hover over one to see everything.
+- Today's column stands out, and the week opens at the current time.
+
+**Themes**
+- Pick a new look in Settings → Look: Ocean, Forest, Sunset, Rose, Coffee, Midnight, or the original Nebula.
+- Holiday themes switch on by themselves around the day, with snow, leaves or bats drifting in the background. Your own theme comes back afterwards. You can turn off either part.
+
+**Text size**
+- Make all the text smaller or bigger with a bar in Settings → Look.
+
+**Arrange your sidebar**
+- Click a card's title to fold it down to one line.
+- Drag Up Next, Today, Week goals, Deadlines and Stats into any order you like. Studyscape remembers it.
+- To go back to the usual order, open Settings → Look.
+
 ## v1.0.5 · Dec 22, 2026
 
 **Rough day**

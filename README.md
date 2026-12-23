@@ -4,7 +4,7 @@
 3. If Windows shows "Windows protected your PC": click **More info** then **Run anyway**
     - This shows because the app isn't code-signed (that costs money), it's safe
 4. Open Studyscape from the Start menu
-- Updates itself: when a new version is out, Studyscape asks to update next time you open it
+- Easy updates: when a new version is out, an "Update" button appears at the top. Click it to see what's new and install it (nothing pops up by itself)
 - Your planner is saved only on your computer, updates never touch it
 - Closing the window keeps it running by the clock so reminders still come (right-click the icon, then Quit, to close it fully)
 - Can start with your computer (Settings, App)
@@ -59,6 +59,7 @@
     - Can span multiple days
 - Courses:
     - Select colors
+    - Pick an icon (shows on its blocks)
     - Room
     - Term span
 - Free time:
@@ -79,7 +80,10 @@
     - General
     - Can be ticked off
 - Due and Dates row at the top for each day of deadlines and special dates
-- Big written sections DUE / QUIZ / EXAM boxes for due time
+- DUE / QUIZ / EXAM boxes at the due time
+- Blocks show the title first, hover to see everything
+- Today's column glows, and the week opens at the current time
+- Text size: a bar in Settings, Look makes all text smaller or bigger (80% to 150%)
 - Drag any box to move anywhere on the calender
     - Moved study sesh get pinned, rest of the plan dynamically changes around it
     - Moved events claim that whole free-time block for the day (study goes elsewhere)
@@ -95,6 +99,33 @@
 - Click a study session to set its exact time
 - "Break" boxes can be assigned and adjusted between study sesh in short gaps
 - Classes can be hidden from the calendar (setting)
+# TOP BAR
+- Week / Month, School/Life, Menu, Settings and + New
+- Menu: Goals, Grades, Courses, Free time and Phone
+- Only the most important notice shows, "+2 more" opens the rest
+# SIDEBAR
+- Click a card's title to fold it down to one line
+- Drag any card (Up Next, Today, Week goals, Deadlines, Stats) up or down to put them in your own order
+- Settings, Look puts them back
+# HELLO AND GOODBYE
+- Full-screen greeting the first time you open it each day: what's planned, when you're done, what's due next
+    - Can use your name, and "Not today?" makes it a rough day in one tap
+- "That's it for today. You're free." when your last block of the day is done
+- Turn either off in Settings, Look
+# YOUR SKY
+- Every 30 minutes of study lights a star, every 10 stars finish a constellation
+- It never resets, rough days and new terms don't take stars away
+# WEEK RECAP
+- Menu, Week recap: hours, best day, stars, goals and what you finished, on one card (also offered on Sundays)
+# MINI WINDOW (DESKTOP APP)
+- Menu, Mini window: shrinks Studyscape to a small timer that stays on top of other windows
+- Drag it anywhere, click the arrows to go back
+# THEMES
+- Pick one in Settings, Look: Nebula, Ocean, Forest, Sunset, Rose, Coffee, Midnight
+- Holiday themes with floating decorations: Christmas, New Year, Valentine's, St. Patrick's, Easter, 4th of July, Halloween, Thanksgiving
+    - These switch on by themselves around the holiday, then your own theme comes back (can be turned off)
+    - Also Lunar New Year, Diwali and Hanukkah to pick by hand
+- Course colors never change
 # Staying on track
 - Color coded deadlines listed by urgency
     - RED: Due today or overdue
@@ -190,7 +221,7 @@
 - Popup:
     - Appears each time the phone calendar is updated
     - Lists what was added, changed, removed
-- Status dot next to phone button on top of page:
+- Status dot on the Menu button on top of page:
     - Green: Synced
     - Blue: Updating
     - Red: Problem
@@ -200,7 +231,7 @@
     - If you just want a concrete file of calendar (NO CHANGES UPDATE TO PHONE UNLESS REDOWNLOAD)
 - Optional online backup of all data
 # SETTINGS
-- Organized in tabs: Study plan, Reminders, Calendar, Balance, Data (plus App in the desktop app)
+- Organized in tabs: Study plan, Reminders, Calendar, Look, Balance, Data (plus App in the desktop app)
 # DATA
 - All data is saved on your own computer
 - If the saved data ever gets damaged, nothing is overwritten and you choose how to restore it
@@ -214,4 +245,5 @@
 T: Today
 N or Q: New (starts in quick add)
 G: Grades
+Ctrl+Z: Undo (Ctrl+Y: Redo)
 M: Month view

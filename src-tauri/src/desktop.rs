@@ -2,12 +2,15 @@
 use std::{
   fs,
   path::{Path, PathBuf},
-  sync::atomic::{AtomicBool, Ordering},
+  sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+  },
 };
 use tauri::{
   menu::{Menu, MenuItem},
   tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-  AppHandle, Builder, Emitter, Manager, State, WindowEvent, Wry,
+  AppHandle, Builder, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow, WindowEvent, Wry,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
@@ -17,6 +20,15 @@ const KEEP_EXTRA: usize = 10;
 /// Should closing the window keep Studyscape running in the tray?
 struct KeepRunning(AtomicBool);
 
+/// The full window's place while it's shrunk to the mini timer, and where the mini timer was last left.
+#[derive(Default)]
+struct Mini {
+  full: Option<(PhysicalPosition<i32>, PhysicalSize<u32>, bool)>,
+  last: Option<PhysicalPosition<i32>>,
+}
+const MINI: LogicalSize<f64> = LogicalSize { width: 320.0, height: 116.0 };
+const SMALLEST: LogicalSize<f64> = LogicalSize { width: 900.0, height: 600.0 };   // same as tauri.conf.json
+
 pub fn show(app: &AppHandle) {
   if let Some(w) = app.get_webview_window("main") {
     let _ = w.show();
@@ -25,18 +37,16 @@ pub fn show(app: &AppHandle) {
   }
 }
 
-pub fn window_visible(app: &AppHandle) -> bool {
-  app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false))
-}
-
 pub fn add(builder: Builder<Wry>) -> Builder<Wry> {
   builder
     // must be first: opening Studyscape again brings back the copy that's already running
     .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
     .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
     .manage(KeepRunning(AtomicBool::new(true)))
+    .manage(Mutex::new(Mini::default()))
     .invoke_handler(tauri::generate_handler![
-      set_tray, get_autostart, set_autostart, save_backup, list_backups, read_backup, open_backups
+      set_tray, set_mini, get_autostart, set_autostart, save_backup, list_backups, read_backup, open_backups,
+      crate::update::app_version, crate::update::check_update, crate::update::install_update
     ])
     .on_window_event(|window, event| {
       if let WindowEvent::CloseRequested { api, .. } = event {
@@ -58,7 +68,8 @@ pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
     log::warn!("no tray icon: {e}");
   }
   // started with the computer: stay hidden by the clock
-  if tray.is_err() || !std::env::args().any(|a| a == "--hidden") {
+  let updated = crate::update::just_updated(&handle);
+  if updated || tray.is_err() || !std::env::args().any(|a| a == "--hidden") {
     show(&handle);
   }
   Ok(())
@@ -91,6 +102,54 @@ fn make_tray(app: &AppHandle) -> tauri::Result<()> {
 #[tauri::command]
 fn set_tray(on: bool, keep: State<KeepRunning>) {
   keep.0.store(on, Ordering::Relaxed);
+}
+
+/// Shrinks the window to a small timer that stays on top, or puts it back the way it was.
+#[tauri::command]
+fn set_mini(window: WebviewWindow, mini: State<Mutex<Mini>>, on: bool) -> tauri::Result<()> {
+  let mut mini = mini.lock().unwrap();
+  if on == mini.full.is_some() {
+    return Ok(());
+  }
+  if on {
+    let max = window.is_maximized()?;
+    if max {
+      window.unmaximize()?;
+    }
+    mini.full = Some((window.outer_position()?, window.inner_size()?, max));
+    window.set_min_size(None::<LogicalSize<f64>>)?;
+    window.set_decorations(false)?;
+    window.set_size(MINI)?;
+    window.set_resizable(false)?;
+    window.set_always_on_top(true)?;
+    let spot = match mini.last {
+      Some(p) => Some(p),
+      // first time: the bottom right corner, above the taskbar
+      None => window.current_monitor()?.map(|m| {
+        let (area, k) = (m.work_area(), m.scale_factor());
+        PhysicalPosition::new(
+          area.position.x + area.size.width as i32 - ((MINI.width + 16.0) * k) as i32,
+          area.position.y + area.size.height as i32 - ((MINI.height + 16.0) * k) as i32,
+        )
+      }),
+    };
+    if let Some(p) = spot {
+      window.set_position(p)?;
+    }
+  } else if let Some((pos, size, max)) = mini.full.take() {
+    mini.last = window.outer_position().ok();
+    window.set_always_on_top(false)?;
+    window.set_resizable(true)?;
+    window.set_decorations(true)?;
+    window.set_min_size(Some(SMALLEST))?;
+    window.set_size(size)?;
+    window.set_position(pos)?;
+    if max {
+      window.maximize()?;
+    }
+    window.set_focus()?;
+  }
+  Ok(())
 }
 
 #[tauri::command]

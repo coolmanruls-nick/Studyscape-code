@@ -21,24 +21,26 @@
         </div>
       </div>
 
-      <section class="card next" id="nextCard"></section>
+      <section class="card next" id="nextCard" data-side="next"></section>
 
-      <section class="card">
+      <section class="card" data-side="today">
         <div class="card-h"><h3>Today</h3><span class="muted sm" id="todayDate"></span><button class="ghost sm hidden" id="wrapBtn" data-act="wrapUp" title="See how today went and what's next">🌙 Wrap up</button></div>
         <div id="todayList"></div>
       </section>
 
-      <section class="card">
+      <section class="card" data-side="goals">
         <div class="card-h"><h3>Week goals</h3><span class="muted sm" id="goalsHead"></span><button class="ghost sm" data-act="goals">Edit</button></div>
         <div id="goalsList"></div>
       </section>
 
-      <section class="card">
+      <section class="card" data-side="deadlines">
         <div class="card-h"><h3>Deadlines</h3><span class="grow"></span><button class="ghost sm" data-act="syllabus" title="Paste dates from a syllabus">📋 Syllabus</button><button class="ghost sm" data-act="add">+ Add</button></div>
         <div id="deadlines"></div>
       </section>
 
-      <section class="card" id="stats"></section>
+      <section class="card" id="sky" data-side="sky"></section>
+
+      <section class="card" id="stats" data-side="stats"></section>
     </aside>
 
     <main class="main">
@@ -55,12 +57,9 @@
             <button data-view="month">Month</button>
           </div>
           <button class="ghost modepill" id="modePill" data-act="modeMenu">🎓 School ▾</button>
-          <button class="ghost" data-act="goals">🎯 Goals</button>
-          <button class="ghost" data-act="grades" title="Scores and what you need on what's left (G)">📊 Grades</button>
-          <button class="ghost" data-act="phone" title="Send events + reminders to your iPhone">📲 Phone</button>
-          <button class="ghost" data-act="courses">Courses</button>
-          <button class="ghost" data-act="avail">Free time</button>
+          <button class="ghost" id="menuBtn" data-act="mainMenu" title="Goals, grades, courses, free time and phone" aria-haspopup="true">☰ Menu</button>
           <button class="ghost icon" data-act="settings" title="Settings">⚙</button>
+          <button class="ghost updatebtn hidden" id="updateBtn" data-act="updateModal"></button>
           <button class="primary" data-act="add" title="Add a deadline, research block or event (N or Q)">+ New</button>
         </div>
       </header>

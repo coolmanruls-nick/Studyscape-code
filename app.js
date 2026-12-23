@@ -27,7 +27,7 @@ const isTimed = type => type === 'research' || type === 'event' || type === 'spe
 const multiDay = t => t.type === 'special' && !!t.thru && t.thru > t.due;
 const ALLDAY_REMIND_AT = 9 * 60;   // all-day special dates remind relative to 9:00 AM
 const isDeadline = t => !isTimed(t.type);
-const PPM = 1.1;          // pixels per minute in week view
+let PPM = 1.1;            // pixels per minute in week view (grows with the text size, so titles still fit)
 const MIN_SESSION = 20;   // never schedule a session shorter than this
 const NEUTRAL = '#8d92b4';
 
@@ -82,10 +82,10 @@ const W = (start, end) => ({ start, end });
 function demo() {
   const t = new Date(), d = n => ymd(addDays(t, n));
   const courses = [
-    { id: 'c1', name: 'Calculus II', color: '#8b5cf6' },
-    { id: 'c2', name: 'Organic Chem', color: '#10d9a8' },
-    { id: 'c3', name: 'World History', color: '#ff8a3d' },
-    { id: 'c4', name: 'Intro to CS', color: '#38bdf8' },
+    { id: 'c1', name: 'Calculus II', color: '#8b5cf6', icon: '📐' },
+    { id: 'c2', name: 'Organic Chem', color: '#10d9a8', icon: '🧪' },
+    { id: 'c3', name: 'World History', color: '#ff8a3d', icon: '🏛️' },
+    { id: 'c4', name: 'Intro to CS', color: '#38bdf8', icon: '💻' },
   ];
   const tasks = [
     { id: uid(), title: 'Lab 6: Recursion', courseId: 'c4', type: 'assignment', due: d(2), dueTime: '23:59', hours: 2, weight: 4, notes: '' },
@@ -131,6 +131,9 @@ function demo() {
     exported: {},
     weekStart: 'sun',
     settings: {
+      textSize: 100,                      // percent
+      theme: 'nebula', autoHoliday: 1, decor: 1,
+      hello: 1, goodbye: 1, userName: '',
       dayLimit: 180,                      // most study the planner puts on one day, in minutes (0 = no limit)
       maxSession: 90, breakMin: 10, bufferDays: 1, classBuffer: 10,
       remindSessions: 10, remindClasses: 0,
@@ -209,10 +212,42 @@ function adopt(s) {
   if (loadIssue) { try { localStorage.setItem(STORE + '.damaged', localStorage.getItem(STORE)); } catch { } }
   loadIssue = false; state = s;
 }
+/* Undo: whenever something you did changes the planner, the version before it is kept (until you close the app).
+   Changes Studyscape makes by itself, like locking a block that started, don't count as steps. */
+const undoStack = [], redoStack = [];
+let lastJson = JSON.stringify(state), actId = 0, actAt = -1e9, pushedAct = -1, pushedAt = -1e9, typingIn = null, inAct = false;
+for (const ev of ['click', 'change', 'submit', 'pointerup', 'input', 'keydown']) window.addEventListener(ev, e => {
+  inAct = true; setTimeout(() => { inAct = false; });   // still true after an "are you sure?", however long that takes
+  if (ev === 'keydown' && !['Enter', ' '].includes(e.key)) return;
+  if (ev === 'input') { if (typingIn === e.target) { actAt = performance.now(); return; } typingIn = e.target; }   // typing in one box is one step
+  else if (ev !== 'change') typingIn = null;
+  if (ev === 'click' && performance.now() - actAt < 60) { actAt = performance.now(); return; }   // same press as the pointerup
+  actId++; actAt = performance.now();
+}, true);
+function noteChange(json) {
+  if (json === lastJson) return;
+  if ((inAct || performance.now() - actAt < 1500) && actId !== pushedAct) {
+    undoStack.push(lastJson); if (undoStack.length > 40) undoStack.shift();
+    redoStack.length = 0; pushedAct = actId; pushedAt = performance.now();
+  }
+  lastJson = json;
+}
+function timeTravel(from, to, word) {
+  if (!from.length) return toast(`Nothing to ${word}`);
+  to.push(lastJson);
+  const keep = { helloDay: state.helloDay, finishDay: state.finishDay, lastBackup: state.lastBackup, exported: state.exported };
+  state = Object.assign(migrate(JSON.parse(from.pop())), keep);
+  state.courses.forEach(c => { c.meetings ||= []; });
+  lastJson = JSON.stringify(state);   // so saving this isn't a new step
+  if (!$('#modal').classList.contains('hidden')) $('#modal').classList.add('hidden');
+  hidePop(); save(); render(); toast(word === 'undo' ? '↩ Undone' : '↪ Redone', true);
+}
+const stepBack = () => timeTravel(undoStack, redoStack, 'undo'), stepForward = () => timeTravel(redoStack, undoStack, 'redo');
 const save = () => {
   flexCache.clear();
   if (loadIssue) return;
   const json = JSON.stringify(state);
+  noteChange(json);
   try { localStorage.setItem(STORE, json); }
   catch { localStorage.removeItem(GOOD_KEY); localStorage.setItem(STORE, json); }   // full: give up the extra copy first
   if (typeof queueSync === 'function') queueSync();   // live phone sync (if connected)
@@ -222,6 +257,8 @@ const ui = { mode: 'week', anchor: new Date(), scrolled: false, showDone: false 
 let plan = { sessions: [], risk: {}, overdue: [], longBreaks: [], late: {} };
 
 const course = id => state.courses.find(c => c.id === id) || { id: '', name: 'General', color: NEUTRAL };
+const courseName = (c, or = 'General') => `${c.icon ? c.icon + ' ' : ''}${esc(c.name || or)}`;
+const iconOf = t => { const c = course(t?.courseId); return c.icon ? c.icon + ' ' : ''; };
 const task = id => state.tasks.find(t => t.id === id);
 const loggedMin = id => state.log.filter(l => l.taskId === id).reduce((a, l) => a + toMin(l.end) - toMin(l.start), 0);
 const taskTotal = t => Math.max(0, Math.round(t.hours * 60) - (isTest(t.type) && t.letGo || 0));
@@ -677,6 +714,7 @@ function weekBalance(ws) {
    Rendering
    ========================================================= */
 function render() {
+  applyTheme(); applyTextSize(); PPM = 1.1 * Math.max(1, textScale());
   flexCache.clear();
   // left open past midnight: if you were looking at the current week/month, stay on the current one
   const today = todayStr();
@@ -699,11 +737,79 @@ function render() {
   renderToday();
   renderGoals();
   renderDeadlines();
-  renderStats();
+  renderSky(); renderStats(); applySideOrder(); applyFolds();
   if (ui.mode === 'week') renderWeek(); else renderMonth();
   renderCheckin(); renderReplan();
   if (focus) drawFocus();
+  watchFinish();
 }
+
+/* ---------- themes ----------
+   A theme is a handful of colors. Holiday ones also have an emblem on the logo and something drifting in the
+   background, and can switch on by themselves around their dates. */
+const THEMES = {
+  nebula: { name: 'Nebula', sub: 'the original', accent: '#8b5cf6', mid: '#6366f1', accent2: '#22d3ee' },
+  ocean: { name: 'Ocean', sub: 'deep blue', bg: '#06101a', accent: '#0ea5e9', mid: '#0284c7', accent2: '#2dd4bf', accent3: '#818cf8', soft: '#bae6fd', glow: ['#075985', '#0f766e', '#1e40af'] },
+  forest: { name: 'Forest', sub: 'quiet green', bg: '#08120d', accent: '#22a565', mid: '#15803d', accent2: '#a3e635', accent3: '#2dd4bf', soft: '#bbf7d0', glow: ['#14532d', '#3f6212', '#0f766e'] },
+  sunset: { name: 'Sunset', sub: 'warm orange', bg: '#150b10', accent: '#f97316', mid: '#e11d48', accent2: '#fbbf24', accent3: '#f472b6', soft: '#fed7aa', glow: ['#9a3412', '#9d174d', '#92400e'] },
+  rose: { name: 'Rose', sub: 'soft pink', bg: '#140a12', accent: '#e85d9a', mid: '#c026d3', accent2: '#fda4af', accent3: '#c084fc', soft: '#fbcfe8', glow: ['#9d174d', '#86198f', '#9f1239'] },
+  coffee: { name: 'Coffee', sub: 'cozy brown', bg: '#120d0a', accent: '#b9773f', mid: '#92582a', accent2: '#e7c9a0', accent3: '#d97757', soft: '#f1dcc0', glow: ['#5b3416', '#6b4423', '#7c2d12'] },
+  midnight: { name: 'Midnight', sub: 'calm, almost no color', bg: '#07080b', accent: '#64748b', mid: '#475569', accent2: '#cbd5e1', accent3: '#94a3b8', soft: '#e2e8f0', glow: ['#1e293b', '#1f2937', '#111827'] },
+  winter: { name: 'Christmas', holiday: true, when: 'Dec 10 – 29', icon: '🎄', fall: '❄❄❅❆', tint: '#e0f2fe', bg: '#07110f', accent: '#1f9d55', mid: '#15803d', accent2: '#ef4444', accent3: '#fbbf24', soft: '#dcfce7', glow: ['#14532d', '#7f1d1d', '#164e63'] },
+  newyear: { name: 'New Year', holiday: true, when: 'Dec 30 – Jan 2', icon: '🎆', fall: '✨✦✧⋆', bg: '#0a0a12', accent: '#c9962b', mid: '#a16207', accent2: '#e2e8f0', accent3: '#a78bfa', soft: '#fde68a', glow: ['#713f12', '#312e81', '#854d0e'] },
+  valentine: { name: "Valentine's", holiday: true, when: 'Feb 7 – 14', icon: '💘', fall: '♥♡♥❥', bg: '#16080e', accent: '#ec4899', mid: '#db2777', accent2: '#fb7185', accent3: '#f0abfc', soft: '#fbcfe8', glow: ['#9d174d', '#881337', '#86198f'] },
+  patrick: { name: "St. Patrick's", holiday: true, when: 'Mar 14 – 17', icon: '☘️', fall: '☘☘🍀', bg: '#06120a', accent: '#16a34a', mid: '#15803d', accent2: '#facc15', accent3: '#fb923c', soft: '#bbf7d0', glow: ['#14532d', '#365314', '#854d0e'] },
+  easter: { name: 'Easter', holiday: true, when: 'the week of Easter', icon: '🐣', fall: '🌸🌷🌼', bg: '#0e0c18', accent: '#a78bfa', mid: '#8b5cf6', accent2: '#86efac', accent3: '#f9a8d4', soft: '#e9d5ff', glow: ['#5b21b6', '#166534', '#9d174d'] },
+  july4: { name: '4th of July', holiday: true, when: 'Jul 1 – 5', icon: '🎇', fall: '★☆✦', bg: '#070b18', accent: '#3b82f6', mid: '#2563eb', accent2: '#ef4444', accent3: '#f8fafc', soft: '#dbeafe', glow: ['#1e3a8a', '#7f1d1d', '#1e40af'] },
+  halloween: { name: 'Halloween', holiday: true, when: 'Oct 15 – 31', icon: '🎃', fall: '🦇👻🍬', bg: '#0f0a12', accent: '#f97316', mid: '#c2410c', accent2: '#a855f7', accent3: '#84cc16', soft: '#fed7aa', glow: ['#7c2d12', '#581c87', '#3f6212'] },
+  thanks: { name: 'Thanksgiving', holiday: true, when: 'the week of Thanksgiving', icon: '🦃', fall: '🍂🍁🍂', bg: '#130c07', accent: '#d97706', mid: '#b45309', accent2: '#e0633a', accent3: '#facc15', soft: '#fde68a', glow: ['#78350f', '#7c2d12', '#713f12'] },
+  lunar: { name: 'Lunar New Year', holiday: true, icon: '🏮', fall: '🏮✨🌸', bg: '#150707', accent: '#dc2626', mid: '#b91c1c', accent2: '#fbbf24', accent3: '#fb7185', soft: '#fecaca', glow: ['#7f1d1d', '#854d0e', '#991b1b'] },
+  diwali: { name: 'Diwali', holiday: true, icon: '🪔', fall: '✨🪔✦', bg: '#120a14', accent: '#e58a0b', mid: '#c2410c', accent2: '#e879f9', accent3: '#facc15', soft: '#fde68a', glow: ['#92400e', '#86198f', '#9a3412'] },
+  hanukkah: { name: 'Hanukkah', holiday: true, icon: '🕎', fall: '✡✦✧', bg: '#070c18', accent: '#3b82f6', mid: '#1d4ed8', accent2: '#cbd5e1', accent3: '#fbbf24', soft: '#dbeafe', glow: ['#1e3a8a', '#334155', '#1e40af'] },
+};
+function easterOf(y) {   // the usual church calendar calculation
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, h = (19 * a + b - Math.floor(b / 4) - Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3) + 15) % 30;
+  const l = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - h - c % 4) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451), n = h + l - 7 * m + 114;
+  return new Date(y, Math.floor(n / 31) - 1, n % 31 + 1);
+}
+function currentHoliday(d = new Date()) {
+  const y = d.getFullYear(), md = (d.getMonth() + 1) * 100 + d.getDate(), day = dayNum(ymd(d)), within = (x, before, after) => day >= dayNum(ymd(x)) - before && day <= dayNum(ymd(x)) + after;
+  if (md >= 1230 || md <= 102) return 'newyear';
+  if (md >= 1210) return 'winter';
+  if (md >= 207 && md <= 214) return 'valentine';
+  if (md >= 314 && md <= 317) return 'patrick';
+  if (md >= 701 && md <= 705) return 'july4';
+  if (md >= 1015 && md <= 1031) return 'halloween';
+  if (within(easterOf(y), 6, 1)) return 'easter';
+  const nov1 = new Date(y, 10, 1), turkey = new Date(y, 10, 1 + (4 - nov1.getDay() + 7) % 7 + 21);
+  return within(turkey, 4, 1) ? 'thanks' : null;
+}
+// picking a theme during a holiday wins until that holiday is over
+const holidayKey = () => { const h = currentHoliday(), d = new Date(); return h && `${h}-${d.getMonth() ? d.getFullYear() : h === 'newyear' ? d.getFullYear() - 1 : d.getFullYear()}`; };
+function shownTheme() {
+  const S = state.settings, h = S.autoHoliday && state.holidaySkip !== holidayKey() ? currentHoliday() : null;
+  return h || (THEMES[S.theme] ? S.theme : 'nebula');
+}
+let themeOn = '';
+function applyTheme() {
+  const id = shownTheme(), t = THEMES[id], key = id + (state.settings.decor ? '+' : ''), root = document.documentElement;
+  if (key === themeOn) return;
+  themeOn = key;
+  const set = (n, v) => v ? root.style.setProperty(n, v) : root.style.removeProperty(n);
+  if (id === 'nebula') delete root.dataset.theme; else root.dataset.theme = id;
+  const own = id === 'nebula' ? {} : t;
+  set('--bg', own.bg); set('--accent', own.accent); set('--accent-mid', own.mid); set('--accent-2', own.accent2); set('--accent-3', own.accent3); set('--accent-soft', own.soft);
+  [1, 2, 3].forEach(n => set('--glow-' + n, own.glow?.[n - 1]));
+  const logo = $('.logo'); if (t.icon) logo.dataset.emblem = t.icon; else delete logo.dataset.emblem;
+  $('.decor')?.remove();
+  if (t.fall && state.settings.decor) {
+    const el = document.createElement('div'), ch = [...t.fall]; el.className = 'decor'; el.setAttribute('aria-hidden', 'true');
+    el.innerHTML = Array.from({ length: 14 }, (_, i) => `<span style="left:${(i * 37 + 5) % 98}%;font-size:${12 + i * 7 % 13}px;--o:${(0.28 + i * 3 % 5 * 0.07).toFixed(2)};color:color-mix(in srgb, ${t.tint || (i % 2 ? t.accent2 : t.soft)} 80%, white);animation-duration:${22 + i * 5 % 17}s;animation-delay:-${i * 11 % 37}s">${ch[i % ch.length]}</span>`).join('');
+    $('.aurora').after(el);
+  }
+}
+
+const applyTextSize = () => document.documentElement.style.setProperty('--ts', textScale());
 
 function renderBanner() {
   const el = $('#banner');
@@ -741,7 +847,13 @@ function renderBanner() {
     html += shortBanner(riskIds.filter(id => !(plan.risk[id] <= state.shortOk?.[id])));
   }
   el.innerHTML = html;
+  // several at once push the calendar down: show the most important one, and the rest behind "+2 more"
+  const rank = b => BANNER_ORDER.findIndex(a => b.querySelector(`[data-act=${a}]`)), all = [...el.children].sort((a, b) => rank(a) - rank(b));
+  if (all.length < 2) { ui.allBanners = false; return; }
+  all.forEach((b, i) => { el.append(b); b.classList.toggle('tucked', i > 0 && !ui.allBanners); });
+  all[0].insertAdjacentHTML('beforeend', `<button class="link" data-act="moreBanners">${ui.allBanners ? 'Show less' : `+${all.length - 1} more`}</button>`);
 }
+const BANNER_ORDER = ['shortLeave', 'avail', 'limitOk', 'dismissBurnout', 'planWeek', 'startFresh', 'autoYes', 'export'];
 /* Work that doesn't fit. If your daily limit is the reason, ask about the soonest one: go past it on one day,
    or leave it short. If it wouldn't fit even without the limit, it needs more free time. */
 let shortMemo = { key: '' };
@@ -811,7 +923,7 @@ function renderNext() {
   const pct = Math.round(taskProgress(tk) * 100);
   el.style.setProperty('--c', c.color);
   el.innerHTML = `
-    <div class="eyebrow">${live ? '● In progress' : 'Up next'} · ${esc(c.name)}</div>
+    <div class="eyebrow">${live ? '● In progress' : 'Up next'} · ${courseName(c)}</div>
     <h4>${esc(tk.title)}</h4>
     <div class="sub">${esc(s.label)}</div>
     <div class="count">${live ? dur(delta) : countdown(delta)}<small>${live ? 'left in session' : ''}</small></div>
@@ -819,9 +931,7 @@ function renderNext() {
     <div class="bar" title="${pct}% of ${tk.title} done"><i style="width:${pct}%"></i></div>
     <div class="row"><button class="primary" data-act="focusS" data-id="${s.id}" title="A quiet full-screen timer for this block">${live ? '▶ Focus' : '▶ Start now'}</button>
       <button class="ghost" data-act="doneS" data-id="${s.id}">✓ Mark done</button>
-      ${isTest(tk.type) ? '' : `<button class="ghost" data-act="finishS" data-id="${s.id}" title="The whole thing is finished: clears its other blocks">🎉 Finished it</button>`}
-      <button class="ghost" data-act="pushOpen" data-id="${s.id}" title="Something came up? Move it later">⏩ Push</button>
-      <button class="ghost" data-act="skipS" data-id="${s.id}">Can't make it</button>
+      <button class="ghost more" id="nextMore" data-act="nextMore" data-id="${s.id}" title="Push, finished it, can't make it" aria-label="More choices" aria-haspopup="true">⋯</button>
 </div>
     ${s.date === todayStr() ? '<button class="ghost roughbtn" data-act="modeOff">🌙 Rough day<small>Clears tonight without piling up your week</small></button>' : ''}`;
 }
@@ -876,7 +986,7 @@ function renderToday() {
     return todayItem(i);
   });
   const classRows = classes.filter(x => !x.life && !x.occ).sort(byTime).map(({ c, m, start, end }) => `<div class="ti cls" style="--c:${c.color}" data-cls="${c.id}|${m.id}|${key}">
-      <div class="sw"></div><div class="tt"><b>${esc(c.name || 'Class')}</b><span>${fmt(start)} – ${fmt(end)} · ${esc(m.kind)}${m.place ? ' · ' + esc(m.place) : ''}</span></div>
+      <div class="sw"></div><div class="tt"><b>${courseName(c, 'Class')}</b><span>${fmt(start)} – ${fmt(end)} · ${esc(m.kind)}${m.place ? ' · ' + esc(m.place) : ''}</span></div>
       <div class="ck cl">🎓</div></div>`);
   const occRow = o => { const t = o.t, col = t.type === 'special' ? specialColor(t) : t.courseId ? course(t.courseId).color : TYPES[t.type].color;
     return `<div class="ti cls" style="--c:${col}" data-occ="${t.id}|${o.nat}">
@@ -955,7 +1065,7 @@ function renderDeadlines() {
       : plan.risk[t.id] ? `<span class="tag risk" title="Not enough free time before this is due">${dur(plan.risk[t.id])} short</span>` : '';
     const u = urgency(t), lab = urgencyLabel(t);
     return `<div class="dli u-${u}" data-task="${t.id}">${ring(p, c.color, Math.round(p * 100) + '%')}
-      <div class="info">${lab ? `<i class="upill">${lab}</i>` : ''}<b>${TYPES[t.type].icon} ${esc(t.title)}</b><span>${esc(c.name)} · ${TYPES[t.type].label}${t.series ? ' ↻' : ''}${tag}${impTag(t)}${isTest(t.type) && t.letGo && !t.done ? `<span class="tag lg">${dur(t.letGo)} let go</span>` : ''}</span>${stepLine(t)}</div>
+      <div class="info">${lab ? `<i class="upill">${lab}</i>` : ''}<b>${TYPES[t.type].icon} ${esc(t.title)}</b><span>${courseName(c)} · ${TYPES[t.type].label}${t.series ? ' ↻' : ''}${tag}${impTag(t)}${isTest(t.type) && t.letGo && !t.done ? `<span class="tag lg">${dur(t.letGo)} let go</span>` : ''}</span>${stepLine(t)}</div>
       <div class="when"><b class="${cls}">${big}</b>${DOW[parse(t.due).getDay()]} ${fmt(toMin(t.dueTime))}</div></div>`;
   };
   $('#deadlines').innerHTML = (active.map(row).join('') || `<div class="empty">Everything's done. Nice work!</div>`)
@@ -990,7 +1100,7 @@ function renderStats() {
     <div class="bars">${days.map(k => `<div class="bcol" title="${prettyDate(k)}: ${dur(doneBy[k] || 0)} done, ${dur(planBy[k] || 0)} planned">
       <i class="d" style="height:${(doneBy[k] || 0) / max * 100}%"></i><i class="p" style="height:${(planBy[k] || 0) / max * 100}%"></i></div>`).join('')}</div>
     <div class="blabels">${days.map(k => `<span class="${k === today ? 't' : ''}">${DOW[parse(k).getDay()][0]}</span>`).join('')}</div>
-    <div class="legend"><span><i style="background:#34e0a1"></i>Done</span><span><i style="background:linear-gradient(90deg,#8b5cf6,#22d3ee)"></i>Planned</span></div>
+    <div class="legend"><span><i style="background:#34e0a1"></i>Done</span><span><i style="background:linear-gradient(90deg,var(--accent),var(--accent-2))"></i>Planned</span></div>
     ${balanceHtml(ws)}`;
 }
 function balanceHtml(ws) {
@@ -1083,16 +1193,16 @@ function renderWeek() {
     // everything that takes up time on this day; overlapping ones get laid out side by side
     const items = [];
     for (const x of state.settings.showClasses === 0 ? [] : meetingsOn(key)) items.push({ s: x.start, e: x.end, r: st => {
-      const h = y(x.end) - y(x.start) - 3;
-      return `<div class="blk class ${h < 46 ? 'compact' : ''}" data-cls="${x.c.id}|${x.m.id}|${key}" style="--c:${x.c.color};top:${y(x.start) + 1}px;height:${h}px;${st}">
-        <div class="b-course">${esc(x.m.kind)}${x.m.place ? ' · ' + esc(x.m.place) : ''}</div><div class="b-title">${esc(x.c.name || 'Class')}</div>
+      const h = y(x.end) - y(x.start) - 3, fit = blkFit(h);
+      return `<div class="blk class ${x.c.icon ? 'hasicon' : ''} ${fit.cls}" ${tip(x.c.name || 'Class', x.m.kind, x.m.place, `${fmt(x.start)} – ${fmt(x.end)}`)} data-cls="${x.c.id}|${x.m.id}|${key}" style="--c:${x.c.color};top:${y(x.start) + 1}px;height:${h}px;${fit.css}${st}">
+        <div class="b-title">${courseName(x.c, 'Class')}</div><div class="b-course">${esc(x.m.kind)}${x.m.place ? ' · ' + esc(x.m.place) : ''}</div>
         <div class="b-time">${fmt(x.start)} – ${fmt(x.end)}</div></div>`;
     } });
     for (const o of occurrencesOn(key)) items.push({ s: o.start, e: o.end, grp: 'occ:' + o.t.type, o, r: st => occBlock(o, key, y, st) });
     for (const b of lifeBlocks(key)) {
       const s0 = toMin(b.start), e0 = toMin(b.end);
       items.push({ s: s0, e: e0, r: st => `<div class="blk life ${b.kind === 'off' ? 'off' : ''} ${y(e0) - y(s0) < 46 ? 'compact' : ''}" data-life="${b.id}" style="top:${y(s0) + 1}px;height:${y(e0) - y(s0) - 3}px;${st}">
-        <div class="b-course">${b.kind === 'off' ? 'Rest' : 'Life'}</div><div class="b-title">${b.kind === 'off' ? '🌙' : '🏠'} ${esc(b.label)}</div><div class="b-time">${fmt(s0)} – ${fmt(e0)}</div></div>` });
+        <div class="b-title">${b.kind === 'off' ? '🌙' : '🏠'} ${esc(b.label)}</div><div class="b-course">${b.kind === 'off' ? 'Rest' : 'Life'}</div><div class="b-time">${fmt(s0)} – ${fmt(e0)}</div></div>` });
     }
     for (const l of state.log.filter(l => l.date === key)) {
       const t = task(l.taskId); if (!t) continue;
@@ -1122,7 +1232,7 @@ function renderWeek() {
     }
     // big DUE / QUIZ / EXAM boxes (finished ones only get a ✓ in the "Due & dates" row at the top)
     for (const t of state.tasks.filter(t => t.due === key && isDeadline(t) && !t.done)) {
-      const c = course(t.courseId), dm = toMin(t.dueTime), yy = y(dm), boxH = 58;
+      const c = course(t.courseId), dm = toMin(t.dueTime), yy = y(dm), boxH = Math.round(58 * textScale());
       const work = isWork(t.type);
       const word = t.done ? 'DONE ✓' : work ? 'DUE' : TYPES[t.type].label.toUpperCase();
       const left = dueAbs(t) - nowAbs(), soon = !t.done && left > 0 && left < 1440;
@@ -1131,7 +1241,7 @@ function renderWeek() {
       const sMin = H0 * 60 + top / PPM;
       items.push({ s: sMin, e: sMin + boxH / PPM, grp: 'due:' + word, t, word, r: st => `<div class="duebox u-${urgency(t)} ${t.done ? 'done' : ''} ${soon ? 'soon' : ''}" data-task="${t.id}" style="--c:${c.color};top:${top}px;height:${boxH}px;${st}"
         title="${esc(t.title)} · ${TYPES[t.type].label} · ${fmt(dm)}">
-        <div class="dw">${word}</div><div class="dt">${esc(t.title)}</div><div class="dtm">${work ? 'by' : 'at'} ${fmt(dm)}</div></div>` });
+        <div class="dtop"><span class="dw">${word}</span><span class="dtm">${work ? 'by' : 'at'} ${fmt(dm)}</span></div><div class="dt">${esc(t.title)}</div></div>` });
       if (!t.done) html += `<div class="dl" style="--c:${c.color};top:${yy}px"></div>`;
     }
     for (const it of layoutLanes(mergeSame(items, y, height))) {
@@ -1155,7 +1265,8 @@ function renderWeek() {
   else {
     const first = Math.min(...Object.values(state.availability).flat().map(w => toMin(w.start)),
       ...state.courses.flatMap(c => c.meetings || []).filter(m => m.days.length).map(m => toMin(m.start)), 24 * 60);
-    body.scrollTop = Math.max(0, y(first < 1440 ? first : nowM) - 40);
+    // this week opens at the current time (a third of the way down); other weeks at the first class or free time
+    body.scrollTop = Math.max(0, days.some(d => ymd(d) === tk) ? y(nowM) - body.clientHeight / 3 : y(first < 1440 ? first : nowM) - 40);
     ui.scrolled = true;
   }
 }
@@ -1190,7 +1301,7 @@ function mergedItem(g, cur, y, height) {
     const ts = cur.m.map(i => i.t), word = cur.m[0].word, work = isWork(ts[0].type);
     const u = URG_ORDER.find(k => ts.some(t => urgency(t) === k)) || 'later';
     const soon = ts.some(t => !t.done && dueAbs(t) > nowAbs() && dueAbs(t) - nowAbs() < 1440);
-    const boxH = Math.max(y(cur.e) - y(cur.s), 30 + n * 30);
+    const boxH = Math.max(y(cur.e) - y(cur.s), (30 + n * 30) * textScale());
     const top = Math.max(0, Math.min(y(cur.s), height - boxH));
     const s = cur.s, e = s + boxH / PPM;
     return { s, e, r: st => `<div class="duebox merged u-${u} ${soon ? 'soon' : ''}" style="--c:${course(ts[0].courseId).color};top:${top}px;height:${boxH}px;${st}">
@@ -1223,11 +1334,20 @@ function layoutLanes(items) {
   return items;
 }
 
+// how much fits in a block this tall: one line, the title and course, or everything. The title gets as many lines as there's room for.
+const textScale = () => (state.settings.textSize || 100) / 100;
+function blkFit(h) {
+  const k = textScale(), size = h < 34 * k ? 'compact' : h < 68 * k ? 'short' : '';
+  const used = 10 + (size === 'short' ? (h >= 46 * k ? 14 * k : 0) : 31 * k);
+  const lines = clamp(Math.floor((h - used) / (15.7 * k)), 1, 4);
+  return { cls: size + (size === 'short' && h < 46 * k ? ' bare' : '') + (lines === 1 ? ' one' : ''), css: `--lines:${lines};` };
+}
+const tip = (...parts) => `title="${esc(parts.filter(Boolean).join('\n'))}"`;
 function block({ cls, attr, t, start, end, label, goal }, y, st = '') {
   const c = course(t.courseId), h = y(end) - y(start) - 3;
-  const compact = h < 46;
-  return `<div class="blk ${cls} ${compact ? 'compact' : ''}" ${attr} style="--c:${c.color};top:${y(start) + 1}px;height:${h}px;${st}">
-    <div class="b-course">${esc(c.name)}</div><div class="b-title">${esc(t.title)}</div>
+  const fit = blkFit(h);
+  return `<div class="blk ${cls} ${fit.cls}" ${attr} ${tip(t.title, c.name, `${fmt(start)} – ${fmt(end)}`, label)} style="--c:${c.color};top:${y(start) + 1}px;height:${h}px;${fit.css}${st}">
+    <div class="b-title">${iconOf(t)}${esc(t.title)}</div><div class="b-course">${esc(c.name)}</div>
     <div class="b-time">${fmt(start)} – ${fmt(end)} · ${esc(label)}</div>${goalHtml(goal, h)}</div>`;
 }
 
@@ -1235,10 +1355,11 @@ function occBlock(o, key, y, st = '') {
   const t = o.t, h = y(o.end) - y(o.start) - 3;
   const color = t.courseId ? course(t.courseId).color : TYPES[t.type].color;
   const goal = t.type === 'research' ? goalsFor(key, [t.id, t.courseId]) : null;
-  return `<div class="blk occ ${t.type} ${h < 46 ? 'compact' : ''}" data-occ="${t.id}|${o.nat}" data-drag="occ" data-dur="${o.end - o.start}" data-start="${o.start}"
-    style="--c:${color};top:${y(o.start) + 1}px;height:${h}px;${st}">
-    <div class="b-course">${TYPES[t.type].label}${t.courseId ? ' · ' + esc(course(t.courseId).name) : ''}</div>
+  const fit = blkFit(h), kind = TYPES[t.type].label + (t.courseId ? ' · ' + course(t.courseId).name : '');
+  return `<div class="blk occ ${t.type} ${fit.cls}" ${tip(t.title, kind, `${fmt(o.start)} – ${fmt(o.end)}`, t.notes)} data-occ="${t.id}|${o.nat}" data-drag="occ" data-dur="${o.end - o.start}" data-start="${o.start}"
+    style="--c:${color};top:${y(o.start) + 1}px;height:${h}px;${fit.css}${st}">
     <div class="b-title">${esc(t.title)}</div>
+    <div class="b-course">${esc(kind)}</div>
     <div class="b-time">${fmt(o.start)} – ${fmt(o.end)}${o.flex ? ' · ✨ auto' : ''}${t.notes && t.type !== 'research' ? ' · ' + esc(t.notes) : ''}</div>${goalHtml(goal, h)}<i class="rsz" title="Drag to change how long it runs"></i></div>`;
 }
 
@@ -1263,7 +1384,7 @@ function renderMonth() {
     const ld = lvlOf(key);
     return `<div class="mc ld-${ld.lvl} ${d.getMonth() !== a.getMonth() ? 'out' : ''} ${key === tk ? 'today' : ''} ${state.blocked.includes(key) ? 'blocked' : ''}" data-act="gotoWeek" data-day="${key}" title="${loadTip(ld)}">
       <div class="mn"><b>${d.getDate()}</b><span class="mins">${tot ? hrs(tot) : ''}</span></div>
-      ${tot ? `<div class="heat"><i style="width:${Math.min(100, dm / 240 * 100)}%;background:#34e0a1"></i><i style="width:${Math.min(100 - Math.min(100, dm / 240 * 100), pm / 240 * 100)}%;background:linear-gradient(90deg,#8b5cf6,#22d3ee)"></i></div>` : ''}
+      ${tot ? `<div class="heat"><i style="width:${Math.min(100, dm / 240 * 100)}%;background:#34e0a1"></i><i style="width:${Math.min(100 - Math.min(100, dm / 240 * 100), pm / 240 * 100)}%;background:linear-gradient(90deg,var(--accent),var(--accent-2))"></i></div>` : ''}
       ${dues.slice(0, 3).join('')}${dues.length > 3 ? `<span class="mins">+${dues.length - 3} more</span>` : ''}
     </div>`;
   }).join('');
@@ -1276,7 +1397,21 @@ function renderMonth() {
 function showPop(target) {
   const pop = $('#pop');
   let html, color;
-  if (target.id === 'modePill') {
+  if (target.id === 'menuBtn') {
+    color = '#a78bfa';
+    const item = (act, icon, name, sub) => `<button class="mm-opt" data-act="${act}">${icon} ${name}<small>${sub}</small></button>`;
+    html = item('goals', '🎯', 'Goals', 'What you want done this week') + item('grades', '📊', 'Grades', 'Your scores and what you need next')
+      + item('courses', '🎓', 'Courses', 'Classes, times and colors') + item('avail', '🕑', 'Free time', 'When the planner can put study')
+      + item('phone', '📲', `Phone${syncDot()}`, 'Send your calendar to your iPhone') + item('recap', '✨', 'Week recap', 'How your week went, on one card')
+      + (desktop ? item('miniOn', '▣', 'Mini window', 'A small timer that stays on top') : '');
+  } else if (target.id === 'nextMore' && !ui.pushOpen) {
+    const s = findSession(target.dataset.id); if (!s) return;
+    const t = task(s.taskId);
+    color = course(t.courseId).color;
+    html = `<button class="mm-opt" data-act="pushOpen" data-id="${s.id}">⏩ Push<small>Something came up? Move it later</small></button>
+      ${isTest(t.type) ? '' : `<button class="mm-opt" data-act="finishS" data-id="${s.id}">🎉 Finished it<small>The whole thing is done: clears its other blocks</small></button>`}
+      <button class="mm-opt" data-act="skipS" data-id="${s.id}">✕ Can't make it<small>Plans this time somewhere else</small></button>`;
+  } else if (target.id === 'modePill') {
     const m = currentMode();
     color = '#5eead4';
     html = `<div class="ph"><i></i>Right now</div><h4>What are you doing?</h4>
@@ -1300,7 +1435,7 @@ function showPop(target) {
     const c = state.courses.find(c => c.id === cid), m = c?.meetings.find(m => m.id === mid); if (!m) return;
     const nextDue = state.tasks.filter(t => t.courseId === cid && !t.done && dueAbs(t) > nowAbs()).sort((a, b) => dueAbs(a) - dueAbs(b))[0];
     color = c.color;
-    html = `<div class="ph"><i></i>Class · ${esc(m.kind)}</div><h4>${esc(c.name || 'Class')}</h4>
+    html = `<div class="ph"><i></i>Class · ${esc(m.kind)}</div><h4>${courseName(c, 'Class')}</h4>
       <p class="muted">${prettyDate(key)} · ${fmt(toMin(m.start))} – ${fmt(toMin(m.end))}</p>
       ${m.place ? `<p>📍 ${esc(m.place)}</p>` : ''}
       <p class="muted">Every ${m.days.slice().sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map(d => DOW[d]).join(', ')}</p>
@@ -1343,7 +1478,7 @@ function showPop(target) {
     const s = plan.sessions.find(x => x.id === target.dataset.sid); if (!s) return;
     const t = task(s.taskId), c = course(t.courseId), left = leftMin(t);
     color = c.color;
-    html = `<div class="ph"><i></i>${esc(c.name)} · ${TYPES[t.type].label}${s.pinned ? ' · 📌 pinned' : ''}</div><h4>${esc(t.title)}</h4>
+    html = `<div class="ph"><i></i>${courseName(c)} · ${TYPES[t.type].label}${s.pinned ? ' · 📌 pinned' : ''}</div><h4>${esc(t.title)}</h4>
       <p>${esc(s.label)}</p>
       <p class="muted">${prettyDate(s.date)} · ${fmt(s.start)} – ${fmt(s.end)} (${dur(s.end - s.start)})</p>
       <p class="muted">${isTest(t.type) ? `${testWhen(t)} · ${dur(left)} of study left` : `Due ${prettyDate(t.due)} at ${fmt(toMin(t.dueTime))} · ${dur(left)} of work left`}</p>
@@ -1367,12 +1502,13 @@ function showPop(target) {
     const l = state.log.find(x => x.id === target.dataset.log); if (!l) return;
     const t = task(l.taskId), c = course(t?.courseId);
     color = c.color;
-    html = `<div class="ph"><i></i>${esc(c.name)} · Completed</div><h4>${esc(t?.title || '(deleted)')}</h4>
+    html = `<div class="ph"><i></i>${courseName(c)} · Completed</div><h4>${esc(t?.title || '(deleted)')}</h4>
       <p class="muted">${prettyDate(l.date)} · ${fmt(toMin(l.start))} – ${fmt(toMin(l.end))}</p>
       <p>Nice work. This counts toward your progress. ✓</p>
       <div class="pa"><button class="ghost" data-act="undoLog" data-id="${l.id}">Undo</button>
       ${t ? `<button class="ghost" data-act="openTask" data-task="${t.id}">Details</button>` : ''}</div>`;
   }
+  ui.popFor = target.id || '';
   pop.innerHTML = html;
   pop.style.setProperty('--c', color);
   pop.classList.remove('hidden');
@@ -1380,11 +1516,11 @@ function showPop(target) {
   let x = r.right + 10, yy = r.top;
   if (x + pw > innerWidth - 10) x = r.left - pw - 10;
   if (x < 10) x = clamp(r.left, 10, innerWidth - pw - 10);
-  if (target.id === 'modePill') { x = clamp(r.right - pw, 10, innerWidth - pw - 10); yy = r.bottom + 8; }
+  if (target.id === 'modePill' || target.id === 'menuBtn') { x = clamp(r.right - pw, 10, innerWidth - pw - 10); yy = r.bottom + 8; }
   yy = clamp(yy, 10, innerHeight - ph - 10);
   pop.style.left = x + 'px'; pop.style.top = yy + 'px';
 }
-const hidePop = () => { $('#pop').classList.add('hidden'); ui.pushOpen = null; };
+const hidePop = () => { $('#pop').classList.add('hidden'); ui.pushOpen = null; ui.popFor = ''; };
 /* Keep the popup fully on screen: blocks near the end of the day open it higher up, and it moves up again
    whenever it grows (e.g. opening Push ahead or Switch). If it's taller than the window it scrolls. */
 function fitPop() {
@@ -1484,7 +1620,7 @@ function taskModal(id, preset) {
         <div class="workrow"><select name="every"><option value="0">Just once</option><option value="1">Every week</option><option value="2">Every 2 weeks</option></select>
           <span class="unit repUntil">until</span><input type="date" name="seriesUntil" class="repUntil"></div>
         <span class="hint repUntil">Each one is planned only after the one before it is due. A number at the end of the title counts up, like Problem Set 5, 6, 7.</span></div>`}
-      <div class="fld">Remind me <span class="hint">Tap to pick one or more. Alerts pop up on your laptop and go to your iPhone via 📲 Phone.</span>
+      <div class="fld">Remind me <span class="hint">Tap to pick one or more. Alerts pop up on your laptop and go to your iPhone via Menu → 📲 Phone.</span>
         <div class="days remchips" id="remChips" style="--c:#22d3ee"></div></div>
       <label>Notes<textarea name="notes" placeholder="Chapters, topics, requirements, where to be…">${esc(t.notes || '')}</textarea></label>
       <div class="actions">
@@ -1642,11 +1778,17 @@ const meetRow = (c, m) => `<div class="meet" data-mid="${m.id}">
   <input type="text" value="${esc(m.place || '')}" data-m="place" placeholder="Room / building">
   <button class="x" data-act="delMeet" data-cid="${c.id}" data-mid="${m.id}" title="Remove this class time">✕</button></div>`;
 
+const ICONS = ['📐', '🧮', '🧪', '🧬', '⚛️', '🔭', '🌍', '🏛️', '📜', '⚖️', '💻', '🤖', '⚙️', '📖', '✍️', '🗣️', '🎨', '🎵', '🎭', '🎬', '🧠', '🩺', '📊', '💰', '📈', '🏀', '🍳', '🌱', '🏗️', '✨'];
+const ICON_HINTS = [[/calc|math|algebra|geometr|trig/i, '📐🧮'], [/stat|data/i, '📊🧮'], [/chem/i, '🧪⚛️'], [/bio|gene|anat/i, '🧬🌱'], [/phys(?!ed)/i, '⚛️🔭'], [/hist/i, '🏛️📜'], [/comput|\bcs\b|program|code/i, '💻🤖'], [/engin/i, '⚙️🏗️'], [/engl|lit|writ/i, '📖✍️'],
+  [/span|french|lang|german|chin|japan/i, '🗣️🌍'], [/art|design/i, '🎨✨'], [/music/i, '🎵'], [/psych/i, '🧠'], [/econ|financ|account|business/i, '💰📈'], [/law|gov|polit/i, '⚖️🏛️'], [/health|nurs|med/i, '🩺🧬'], [/geo|earth|environ/i, '🌍🌱']];
+// the ones that suit the course's name come first
+const iconChoices = name => { const h = ICON_HINTS.filter(([re]) => re.test(name || '')).map(x => x[1]).join(''); return [...ICONS].sort((a, b) => h.includes(b) - h.includes(a)); };
 function coursesModal() {
   const prev = $('#modal').classList.contains('hidden') ? 0 : $('#modalCard').scrollTop;
   const rows = state.courses.map(c => `<div class="ccard" data-cid="${c.id}" style="--c:${c.color}">
-      <div class="crow"><input type="color" value="${c.color}" data-f="color"><input type="text" value="${esc(c.name)}" data-f="name" placeholder="Course name, e.g. Biology 101">
+      <div class="crow"><button type="button" class="iconbtn" data-act="iconPick" data-cid="${c.id}" title="Pick an icon">${c.icon || '＋'}</button><input type="color" value="${c.color}" data-f="color"><input type="text" value="${esc(c.name)}" data-f="name" placeholder="Course name, e.g. Biology 101">
       <button class="ghost sm danger" data-act="delCourse" data-cid="${c.id}">Remove</button></div>
+      ${ui.iconFor === c.id ? `<div class="icongrid">${iconChoices(c.name).map(i => `<button type="button" class="${c.icon === i ? 'on' : ''}" data-act="iconSet" data-cid="${c.id}" data-icon="${i}">${i}</button>`).join('')}<button type="button" class="none" data-act="iconSet" data-cid="${c.id}" data-icon="">None</button></div>` : ''}
       <div class="meets">${(c.meetings || []).map(m => meetRow(c, m)).join('') || '<div class="hint" style="padding:4px 0">No class times yet.</div>'}</div>
       <div class="crow2"><button class="ghost sm" data-act="addMeet" data-cid="${c.id}">+ Add class time</button><span class="grow"></span>
         <span class="hint" title="Optional: classes only show between these dates">Term</span>
@@ -1895,7 +2037,7 @@ function settingsModal() {
   const rdv = k => { const a = remDefault(k); return !a.length ? 0 : a[0] === 0 && k !== 'deadline' ? 1 : a[0]; };
   const sec = (title, body, hint = '') => `<section class="setsec"><h4>${title}</h4>${body}${hint ? `<p class="hint">${hint}</p>` : ''}</section>`;
   const sel = (label, name, vals, cur, f) => `<label>${label}<select name="${name}">${opt(vals, cur, f)}</select></label>`;
-  const tabs = [['plan', '📚 Study plan'], ['remind', '🔔 Reminders'], ['cal', '🗓 Calendar'], ['balance', '⚖ Balance'], ['data', '💾 Data'], ...(desktop ? [['app', '🖥 App']] : [])];
+  const tabs = [['plan', '📚 Study plan'], ['remind', '🔔 Reminders'], ['cal', '🗓 Calendar'], ['look', '🎨 Look'], ['balance', '⚖ Balance'], ['data', '💾 Data'], ...(desktop ? [['app', '🖥 App']] : [])];
   let body = '';
   if (tab === 'plan') body =
     sec('Daily limit', `<div class="row3">
@@ -1950,12 +2092,28 @@ function settingsModal() {
       ${balanceHtml(startOfWeek(new Date()))}`,
       'School = classes, study (done and planned) and research. Life = 🏠 life time, misc events and timed special dates. You get a 🔥 warning when school hits your limit 3 days in a row.')
     + sec('Right now mode', `<p class="hint" style="margin-top:0">Use the <b>${esc($('#modePill')?.textContent.replace(' ▾', '') || 'mode')}</b> button in the top bar to say what you're doing. <b>🏠 Life stuff</b> for 30 min to the rest of the evening moves study out of the way and pauses study reminders. <b>🌙 Rough day</b> clears tonight, and no other day goes over your daily limit to make up for it. With nothing chosen it assumes 🎓 School inside your free time and 🏠 Life outside it.</p>`);
+  if (tab === 'look') {
+    const now = shownTheme(), hol = currentHoliday(), tile = ([k, t]) => `<button type="button" class="theme ${now === k ? 'on' : ''}" data-act="pickTheme" data-theme-id="${k}" aria-pressed="${now === k}">
+      <i style="background:linear-gradient(135deg, ${t.accent}, ${t.mid} 50%, ${t.accent2})">${t.icon || ''}</i>${t.name}<small>${t.holiday ? (t.when ? t.when : 'pick any time') : t.sub}</small></button>`;
+    const all = Object.entries(THEMES);
+    body = sec('Theme', `<div class="themes">${all.filter(([, t]) => !t.holiday).map(tile).join('')}</div>`, 'Your course colors stay the way you picked them.')
+    + sec('Holiday themes', `<div class="themes">${all.filter(([, t]) => t.holiday).map(tile).join('')}</div>
+      <label class="chk" style="margin-top:12px"><input type="checkbox" data-look="autoHoliday" ${S.autoHoliday ? 'checked' : ''}><span><b>Switch by itself on holidays</b><small>${hol ? `${THEMES[hol].name} is on now. ` : ''}Your own theme comes back afterwards.</small></span></label>
+      <label class="chk"><input type="checkbox" data-look="decor" ${S.decor ? 'checked' : ''}><span><b>Floating decorations</b><small>Snow, leaves and so on, drifting behind your planner</small></span></label>`)
+    + sec('Hello and goodbye', `<label>What should I call you?<input type="text" data-look="userName" maxlength="30" value="${esc(S.userName || '')}" placeholder="Optional"></label>
+      <label class="chk"><input type="checkbox" data-look="hello" ${S.hello ? 'checked' : ''}><span><b>Greet me each day</b><small>A full-screen hello the first time you open Studyscape. It takes the place of the morning digest that day.</small></span></label>
+      <label class="chk"><input type="checkbox" data-look="goodbye" ${S.goodbye ? 'checked' : ''}><span><b>Tell me when I'm free</b><small>A quiet goodbye when your last block of the day is done</small></span></label>
+      <button type="button" class="ghost sm" data-act="helloTest">Show me the greeting</button>`)
+    + sec('Text size', `<div class="tsize"><span class="ts-a">A</span><input type="range" name="textSize" id="textSize" min="80" max="150" step="5" value="${S.textSize || 100}" aria-label="Text size"><span class="ts-b">A</span><b id="textOut">${S.textSize || 100}%</b>
+      <button type="button" class="ghost sm" data-act="textReset">Reset</button></div>`, 'Drag the bar and everything behind this window changes as you go.')
+    + sec('Sidebar', `<div class="actions" style="margin-top:0"><button type="button" class="ghost" data-act="sideReset">↺ Put the cards back in their usual order</button></div>`, 'Drag any card in the sidebar up or down to arrange it your way. Click its title to fold it.');
+  }
   if (tab === 'app') body = appSettings(sec);
   if (tab === 'data') body = autoBackupSettings(sec) +
     sec('Backups', `<div class="actions" style="flex-wrap:wrap;margin-top:0">
       <button type="button" class="ghost" data-act="export">⬇ Export backup</button>
-      <label class="ghost" style="margin:0;cursor:pointer;text-transform:none;letter-spacing:0;font-weight:400;color:var(--text);font-size:14px;display:inline-flex">⬆ Import backup<input type="file" accept=".json" id="importFile" hidden></label></div>`,
-      `Last backup: ${state.lastBackup ? prettyDate(ymd(new Date(state.lastBackup))) : 'never'}${sync.opts?.backup && sync.gistId ? ' · online backup on (via 📲 Phone)' : ''}. You'll get a reminder after 30 days without one.`)
+      <label class="ghost" style="margin:0;cursor:pointer;text-transform:none;letter-spacing:0;font-weight:400;color:var(--text);font-size:calc(14px * var(--ts, 1));display:inline-flex">⬆ Import backup<input type="file" accept=".json" id="importFile" hidden></label></div>`,
+      `Last backup: ${state.lastBackup ? prettyDate(ymd(new Date(state.lastBackup))) : 'never'}${sync.opts?.backup && sync.gistId ? ' · online backup on (via Menu → 📲 Phone)' : ''}. You'll get a reminder after 30 days without one.`)
     + sec('Terms', `<div class="actions" style="margin-top:0"><button type="button" class="ghost" data-act="endTerm">🎓 End term…</button></div>
       ${(state.archive || []).map((a, i) => `<div class="actions" style="margin-top:6px"><span>🗄 <b>${esc(a.name)}</b> <span class="muted sm">${a.courses.length} course${a.courses.length === 1 ? '' : 's'}, ${a.tasks.length} item${a.tasks.length === 1 ? '' : 's'} · ended ${prettyDate(a.date)}</span></span><span class="grow"></span><button type="button" class="ghost sm" data-act="restoreTerm" data-i="${i}">Restore</button></div>`).join('')}`,
       'Ending a term backs up, then archives the courses you pick. Free time and settings stay.')
@@ -1967,8 +2125,10 @@ function settingsModal() {
     <form id="setForm" onsubmit="return false">${body}</form>
     <div class="actions" style="margin-top:14px"><span class="grow"></span><button type="button" class="primary" data-act="close">Done</button></div>`, true);
   if (desktop) fillDesktopSettings();
+  $('#textSize')?.addEventListener('input', e => { state.settings.textSize = Number(e.target.value); $('#textOut').textContent = e.target.value + '%'; applyTextSize(); });
   $('#setForm').addEventListener('change', e => {
     const n = e.target.name, v = Number(e.target.value);
+    if (e.target.dataset.look) { state.settings[e.target.dataset.look] = e.target.type === 'text' ? e.target.value.trim() : e.target.checked ? 1 : 0; save(); applyTheme(); return settingsModal(); }
     if (e.target.dataset.dt) return setDesktopPref(e.target.dataset.dt, e.target.checked);
     if (!n) return;   // e.g. the backup file picker
     if (n === 'rd-exam') {
@@ -1978,6 +2138,7 @@ function settingsModal() {
       state.settings.remindDefaults = { ...state.settings.remindDefaults, [k]: !v ? [] : [v === 1 && k !== 'deadline' ? 0 : v] };
     } else state.settings[n] = v;
     save();
+    if (n === 'textSize') render();
     if (ui.setTab === 'balance') settingsModal();
   });
   $('#importFile')?.addEventListener('change', async e => {
@@ -2012,7 +2173,12 @@ const actions = {
   toggleShowDone: () => { ui.showDone = !ui.showDone; renderDeadlines(); },
   goals: () => goalsModal(weekKey(ui.mode === 'week' ? ui.anchor : new Date())),
   dismissGoals: () => { (state.goalsDismissed ||= {})[planWeekKey()] = true; save(); render(); },
-  modeMenu: el => { if (!$('#pop').classList.contains('hidden') && $('#pop .mm-opt')) return hidePop(); showPop(el); },
+  modeMenu: el => ui.popFor === el.id ? hidePop() : showPop(el),
+  mainMenu: el => ui.popFor === el.id ? hidePop() : showPop(el),
+  nextMore: el => ui.popFor === el.id ? hidePop() : showPop(el),
+  fold: el => { const k = el.closest('[data-side]').dataset.side; state.sideFold = { ...state.sideFold, [k]: !state.sideFold?.[k] }; save(); applyFolds(); },
+  moreBanners: () => { ui.allBanners = !ui.allBanners; renderBanner(); },
+  textReset: () => { state.settings.textSize = 100; save(); render(); const r = $('#textSize'); if (r) { r.value = 100; $('#textOut').textContent = '100%'; } },
   mLabel: el => { $('#mmLabel').value = el.dataset.l; $$('.mm-labels button').forEach(b => b.classList.toggle('on', b === el)); },
   modeLife: el => startLife(el.dataset.mins, $('#mmLabel').value.trim() || 'Life'),
   modeOff: () => roughDay(),
@@ -2139,7 +2305,7 @@ const actions = {
     toast(`🔄 That block is now ${to.title}. ${from.title} was re-planned into your other free time.`);
   },
   pushToggle: el => { const pp = el.closest('#pop').querySelector('.pushpick'); pp.classList.toggle('hidden'); el.closest('#pop').querySelector('.swappick')?.classList.add('hidden'); ui.pushOpen = pp.classList.contains('hidden') ? null : pp.dataset.ref; },
-  pushOpen: el => { ui.pushOpen = el.dataset.id; el.dataset.sid = el.dataset.id; showPop(el); },
+  pushOpen: el => { const at = el.closest('#pop') && $('#nextMore') || el; ui.pushOpen = el.dataset.id; at.dataset.sid = el.dataset.id; showPop(at); },
   pushGo: el => {
     const w = pushTarget(el); if (!w) return;
     const pp = el.closest('.pushpick'), ref = pp.dataset.ref;
@@ -2205,7 +2371,7 @@ const actions = {
     const t = task(el.dataset.task), all = [t, ...laterInSeries(t)];
     if (!confirm(`Delete "${t.title}" and the ${all.length - 1} later one${all.length > 2 ? 's' : ''}, with any study time logged on them?`)) return;
     const ids = new Set(all.map(x => x.id));
-    state.tasks = state.tasks.filter(x => !ids.has(x.id)); state.log = state.log.filter(l => !ids.has(l.taskId)); state.pins = (state.pins || []).filter(q => !ids.has(q.taskId));
+    keepStars(ids); state.tasks = state.tasks.filter(x => !ids.has(x.id)); state.log = state.log.filter(l => !ids.has(l.taskId)); state.pins = (state.pins || []).filter(q => !ids.has(q.taskId));
     save(); closeModal(); toast(`Deleted ${all.length}`);
   },
   doneS: el => {
@@ -2233,7 +2399,7 @@ const actions = {
     const t = task(el.dataset.task);
     if (!confirm(isTimed(t.type) ? `Delete "${t.title}"${t.repeat?.length ? ' (every week)' : ''}?` : `Delete "${t.title}" and its logged study time?`)) return;
     state.tasks = state.tasks.filter(x => x.id !== t.id);
-    state.log = state.log.filter(l => l.taskId !== t.id);
+    keepStars(new Set([t.id])); state.log = state.log.filter(l => l.taskId !== t.id);
     state.pins = (state.pins || []).filter(p => p.taskId !== t.id);
     save(); closeModal(); toast('Deleted');
   },
@@ -2384,6 +2550,84 @@ document.addEventListener('pointerup', () => {
   suppressClick = true; setTimeout(() => { suppressClick = false; }, 60);
   commitDrag(d);
 });
+
+/* ---------- drag the sidebar cards into your own order ---------- */
+const SIDE = ['next', 'today', 'goals', 'deadlines', 'sky', 'stats'];
+let sideDrag = null;
+const sideCards = () => $$('.side > [data-side]');
+// saved order first; a card it doesn't know about (added in a later version) keeps its usual spot
+function sideOrder() {
+  const out = [...new Set(state.sideOrder || [])].filter(k => SIDE.includes(k));
+  SIDE.forEach((k, i) => { if (!out.includes(k)) out.splice(i, 0, k); });
+  return out;
+}
+function applySideOrder() {
+  if (sideDrag) return;
+  const want = sideOrder();
+  if (sideCards().map(c => c.dataset.side).join() !== want.join()) want.forEach(k => $('.side').append($(`.side > [data-side="${k}"]`)));
+}
+/* Click a card's title to fold it down to one line */
+function foldLine(k) {
+  const open = state.tasks.filter(t => !t.done && isDeadline(t) && !notOpenYet(t)).sort((a, b) => dueAbs(a) - dueAbs(b)), now = nowAbs(), key = todayStr();
+  if (k === 'next') { const s = plan.sessions.find(x => x.abs - x.start + x.end > now); return currentMode().kind === 'off' ? '🌙 Resting' : s ? `${task(s.taskId).title}, ${s.abs <= now ? 'now' : countdown(s.abs - now)}` : 'Nothing planned'; }
+  if (k === 'today') { const n = plan.sessions.filter(s => s.date === key).length, c = meetingsOn(key).length; return [n ? `${n} to study` : '', c ? `${c} class${c > 1 ? 'es' : ''}` : ''].filter(Boolean).join(' · ') || 'Nothing left'; }
+  if (k === 'goals') return $('#goalsHead').textContent || 'None yet';
+  if (k === 'deadlines') { const n = open.find(t => dueAbs(t) >= now); return open.length ? `${open.length}${n ? `, next ${dayName(n.due)}` : ''}` : 'All done'; }
+  if (k === 'sky') return `${starCount()} star${starCount() === 1 ? '' : 's'}`;
+  return `${$('#stats .tile b')?.textContent || '0h'} studied`;
+}
+function applyFolds() {
+  for (const card of sideCards()) {
+    const k = card.dataset.side, head = $('.card-h h3, .eyebrow', card), on = !!state.sideFold?.[k]; if (!head) continue;
+    card.classList.toggle('folded', on);
+    head.dataset.act = 'fold'; head.setAttribute('role', 'button'); head.tabIndex = 0; head.setAttribute('aria-expanded', !on); head.title = on ? 'Open' : 'Fold';
+    $('.fold-sum', card)?.remove();
+    if (on) head.insertAdjacentHTML('afterend', `<span class="fold-sum" data-act="fold">${esc(foldLine(k))}</span>`);
+  }
+}
+function moveSideCard() {
+  const { el, y, grab } = sideDrag;
+  const next = sideCards().find(c => { if (c === el) return false; const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; }) || null;
+  if (next !== el.nextElementSibling) $('.side').insertBefore(el, next);
+  el.style.transform = 'none';
+  el.style.transform = `translateY(${y - grab - el.getBoundingClientRect().top}px)`;
+}
+function endSideDrag(keep) {
+  const d = sideDrag; if (!d) return;
+  sideDrag = null; clearInterval(d.timer);
+  if (!d.started) return;
+  d.el.classList.remove('side-drag'); d.el.style.transform = ''; document.body.classList.remove('is-dragging');
+  suppressClick = true; setTimeout(() => { suppressClick = false; }, 60);
+  const now = sideCards().map(c => c.dataset.side);
+  if (keep && now.join() !== sideOrder().join()) { state.sideOrder = now; save(); }
+  applySideOrder();
+}
+document.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return;
+  const el = e.target.closest('.side > [data-side]'); if (!el || e.target.closest('button, input, select, textarea, a')) return;
+  if (e.pointerType === 'touch' && !e.target.closest('.card-h, .eyebrow')) return;   // a finger on the list scrolls it
+  sideDrag = { el, x0: e.clientX, y0: e.clientY, y: e.clientY, grab: e.clientY - el.getBoundingClientRect().top, started: false };
+});
+document.addEventListener('pointermove', e => {
+  const d = sideDrag; if (!d) return;
+  if (!(e.buttons & 1)) return endSideDrag(true);   // let go outside the window
+  d.y = e.clientY;
+  if (!d.started) {
+    if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 6) return;
+    d.started = true; hidePop(); getSelection()?.removeAllRanges();
+    d.el.classList.add('side-drag'); document.body.classList.add('is-dragging');
+    d.timer = setInterval(() => {   // scroll the sidebar while you hold a card near its top or bottom
+      const side = $('.side'), r = side.getBoundingClientRect();
+      const by = d.y < Math.max(r.top, 0) + 40 ? -10 : d.y > Math.min(r.bottom, innerHeight) - 40 ? 10 : 0;
+      if (!by) return;
+      if (getComputedStyle(side).overflowY === 'auto') side.scrollTop += by; else window.scrollBy(0, by);
+      moveSideCard();
+    }, 16);
+  }
+  moveSideCard();
+});
+document.addEventListener('pointerup', () => endSideDrag(true));
+document.addEventListener('pointercancel', () => endSideDrag(false));
 
 function commitDrag(d) {
   const key = d.col.dataset.day, start = d.min, end = d.min + d.dur;
@@ -2579,7 +2823,7 @@ function checkinHtml(p, n = 1) {
     const len = en - st, parts = [15, 30, 45, 60, 90, 120, 150, 180].filter(m => m < len);
     return `<div class="ci-h"><span>⏱ Study block ended · ${day} ${fmt(st)} – ${fmt(en)}</span>${n > 1 ? `<span class="ci-n">1 of ${n}</span>` : ''}</div>
     <b class="ci-t">${esc(t.title)}</b>
-    <span class="ci-s">${esc(c.name)} · ${testWhen(t)}</span>
+    <span class="ci-s">${courseName(c)} · ${testWhen(t)}</span>
     <div class="ci-q">Did you get this study block done?</div>
     <div class="ci-a">
       <button class="primary" data-act="ciLog" data-pin="${p.id}" data-add="0">✓ Done · counts toward the ${TYPES[t.type].label.toLowerCase()}</button>
@@ -2592,7 +2836,7 @@ function checkinHtml(p, n = 1) {
   }
   return `<div class="ci-h"><span>⏱ Block ended · ${day} ${fmt(st)} – ${fmt(en)}</span>${n > 1 ? `<span class="ci-n">1 of ${n}</span>` : ''}</div>
     <b class="ci-t">${esc(t.title)}</b>
-    <span class="ci-s">${esc(c.name)} · ${TYPES[t.type].label} · due ${prettyDate(t.due)}</span>
+    <span class="ci-s">${courseName(c)} · ${TYPES[t.type].label} · due ${prettyDate(t.due)}</span>
     <div class="ci-q">${openSteps(t).length > 1 ? 'How did it go?' : 'Did you finish it?'}</div>
     <div class="ci-a">
       ${openSteps(t).length > 1 ? `<button class="primary" data-act="ciStep" data-pin="${p.id}">◇ Finished “${esc(openSteps(t)[0].title)}”</button>
@@ -2914,6 +3158,14 @@ document.addEventListener('change', e => {
 });
 
 document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && sideDrag?.started) return endSideDrag(false);
+  if (sceneOn) { if (['Escape', 'Enter', ' '].includes(e.key) && !e.target.closest('#scene button')) { e.preventDefault(); endScene(); } else if (e.key === 'Escape') endScene(); return; }
+  if ((e.ctrlKey || e.metaKey) && ['z', 'y'].includes(e.key.toLowerCase())) {   // inside a text box, Ctrl+Z stays the usual one
+    if (e.target.closest('input, textarea') || focus) return;
+    e.preventDefault(); return e.key.toLowerCase() === 'y' || e.shiftKey ? stepForward() : stepBack();
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.dataset?.act === 'fold') { e.preventDefault(); return actions.fold(e.target); }
   if (focus) { if (e.key === 'Escape') endFocus(true); return; }
   if (e.key === 'Escape') { if (!$('#modal').classList.contains('hidden')) closeModal(); hidePop(); return; }
   if (e.target.closest('input, textarea, select') || !$('#modal').classList.contains('hidden')) return;
@@ -2928,16 +3180,21 @@ document.addEventListener('keydown', e => {
 
 /* ---------- toast & confetti ---------- */
 let toastTimer;
-function toast(msg) {
+function toast(msg, plain) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2800);
+  if (!plain) setTimeout(() => {   // if this was something you did, offer to take it back
+    if (t.textContent !== msg || performance.now() - pushedAt > 700 || !undoStack.length) return;
+    t.insertAdjacentHTML('beforeend', '<button class="link" data-act="undo">Undo</button>');
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 5000);
+  }, 40);
 }
 
 const fx = $('#fx'), ctx = fx.getContext('2d');
 let parts = [], running = false;
 function burst(x, y, color, n = 46) {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const cols = [color, '#22d3ee', '#a78bfa', '#ffffff', '#34e0a1'];
+  const th = THEMES[shownTheme()], cols = [color, th.accent2, th.accent, '#ffffff', '#34e0a1'];
   for (let i = 0; i < n; i++) {
     const a = Math.random() * Math.PI * 2, sp = 2 + Math.random() * 6;
     parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 3, life: 1, c: cols[i % cols.length], s: 3 + Math.random() * 4, r: Math.random() * 6 });
@@ -3487,14 +3744,16 @@ function syncPop(kind, title, body = '') {
   syncPopTimer = setTimeout(() => el.classList.remove('show'), kind === 'err' ? 7000 : 2500);
 }
 
-function syncBadge(pending) {
-  const b = $('[data-act=phone]'); if (!b) return;
+function syncDot(pending) {
   let dot = '';
   if (sync.gistId) {
     const st = syncing || pending ? 'busy' : sync.lastError ? 'err' : 'ok';
     dot = `<i class="sdot ${st}" title="${st === 'ok' ? 'Live sync: up to date' : st === 'busy' ? 'Live sync: updating…' : 'Live sync: ' + esc(sync.lastError)}"></i>`;
   }
-  b.innerHTML = `📲 Phone${dot}`;
+  return dot;
+}
+function syncBadge(pending) {
+  const b = $('#menuBtn'); if (b) b.innerHTML = `☰ Menu${syncDot(pending)}`;
 }
 const agoText = t => { if (!t) return 'never'; const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} hr ago` : `${Math.round(m / 1440)} days ago`; };
 
@@ -3535,7 +3794,7 @@ function liveSyncModal(tabs) {
         <div class="actions" style="margin-top:8px"><button class="ghost sm" data-act="syncNow">Sync now</button><span class="grow"></span>
           <button class="ghost sm" data-act="syncDisconnect">Disconnect</button><button class="ghost sm danger" data-act="syncDelete">Disconnect & delete online copy</button></div></div>
       <div class="fld" style="margin-top:14px">Your subscription address</div>
-      <div class="workrow"><input type="text" readonly value="${esc(webcalUrl())}" id="subUrl" style="flex:1;min-width:240px;font-size:12px">
+      <div class="workrow"><input type="text" readonly value="${esc(webcalUrl())}" id="subUrl" style="flex:1;min-width:240px;font-size:calc(12px * var(--ts, 1))">
         <button class="ghost sm" data-act="copySub">Copy</button>
         <a class="ghost sm" style="text-decoration:none;display:inline-block" href="mailto:?subject=${encodeURIComponent('Studyscape calendar link')}&body=${encodeURIComponent('Subscribe on iPhone: ' + webcalUrl() + '\n\nIf tapping does nothing, copy it into Settings > Calendar > Accounts > Add Account > Other > Add Subscribed Calendar.')}">Email it to me</a></div>
       <p class="hint" style="margin-top:4px">Private link: only someone who has this exact address can see it. Don't post it publicly.</p>
@@ -3652,7 +3911,7 @@ window.addEventListener('storage', e => {
   try {
     if (e.key === STORE) {
       JSON.parse(e.newValue);   // ignore a value we can't read
-      state = load(); flexCache.clear();
+      state = load(); flexCache.clear(); lastJson = JSON.stringify(state); undoStack.length = redoStack.length = 0;   // another copy changed it
       if (!drag && $('#modal').classList.contains('hidden') && $('#pop').classList.contains('hidden')) render();
     } else if (e.key === REM_KEY) {
       const n = JSON.parse(e.newValue);
@@ -3896,9 +4155,9 @@ function drawFocus() {
   }
   const goals = goalsFor(p.date, [t.courseId]), step = openSteps(t)[0], R = 130, C = 2 * Math.PI * R;
   el.innerHTML = `<div class="fc-top"><span>Reminders that can wait are on hold</span><span class="grow"></span>
-      <button class="ghost sm" data-act="focusFull">⛶ Full screen</button><button class="ghost sm" data-act="focusExit">✕ Leave focus</button></div>
+      ${desktop ? '<button class="ghost sm" data-act="miniOn">▣ Mini window</button>' : ''}<button class="ghost sm" data-act="focusFull">⛶ Full screen</button><button class="ghost sm" data-act="focusExit">✕ Leave focus</button></div>
     <div class="fc-main">
-      <div class="fc-course">${esc(c.name)}</div><h2>${esc(t.title)}</h2>
+      <div class="fc-course">${courseName(c)}</div><h2>${esc(t.title)}</h2>
       <div class="fc-sub">${step ? `◇ ${stepNo(t, step)} ${esc(step.title)}` : esc(plan.sessions.find(x => x.pinId === p.id)?.label || '')}</div>
       <div class="fc-ring"><svg viewBox="0 0 300 300" aria-hidden="true"><circle cx="150" cy="150" r="${R}" class="bg"/><circle cx="150" cy="150" r="${R}" class="fg" id="fcArc" stroke-dasharray="${C}"/></svg>
         <div class="fc-time"><b id="fcTime"></b><span>until ${fmt(toMin(p.end))}</span></div></div>
@@ -4010,7 +4269,7 @@ function gradesModal() {
   openModal(`<h2>📊 Grades</h2>
     <p class="lead">Put in what each thing is worth and your score (88 or 42/50). I'll work out where you stand and what you need on what's left.</p>
     ${state.courses.map(c => `<section class="setsec gr" data-cid="${c.id}" style="--c:${c.color}">
-      <div class="gr-h"><i></i><h4>${esc(c.name || 'Untitled course')}</h4><span class="grow"></span><span class="unit">Aiming for</span><input type="number" data-gr="target" min="0" max="110" value="${c.target ?? 90}" aria-label="Target grade"><span class="unit">%</span></div>
+      <div class="gr-h"><i></i><h4>${courseName(c, 'Untitled course')}</h4><span class="grow"></span><span class="unit">Aiming for</span><input type="number" data-gr="target" min="0" max="110" value="${c.target ?? 90}" aria-label="Target grade"><span class="unit">%</span></div>
       <div class="gr-sum">${gradeSummary(c)}</div>
       ${gradeTasks(c).length + (c.gradeItems || []).length ? '<div class="gr-row gr-head"><span>Item</span><span></span><span>Worth</span><span></span><span>Score</span><span></span></div>' : ''}
       ${gradeTasks(c).map(t => row(t, 'task', c)).join('')}${(c.gradeItems || []).map(x => row(x, 'extra', c)).join('')}
@@ -4079,7 +4338,51 @@ function desktopBanner() {
     <button class="ghost sm" data-act="autoNo">No thanks</button><button class="primary sm" data-act="autoYes">Turn on</button></div>`;
 }
 const chk = (key, on, title, sub) => `<label class="chk"><input type="checkbox" data-dt="${key}" ${on ? 'checked' : ''}><span><b>${title}</b><small>${sub}</small></span></label>`;
-const appSettings = sec => sec('Running in the background',
+/* Updates never pop up. When there's a newer version, a button appears in the top bar; it opens the patch notes. */
+let newVersion = null, appVersion = '', updating = null;   // updating: percent downloaded, while installing
+async function checkUpdate(byUser) {
+  if (!desktop || updating != null) return;
+  try {
+    newVersion = await tauriInvoke('check_update');
+    if (byUser && !newVersion) toast(`✓ You have the newest version (${appVersion})`);
+  } catch (e) { if (byUser) toast('Couldn\'t check for updates. Are you online?'); }
+  const b = $('#updateBtn');
+  b.classList.toggle('hidden', !newVersion);
+  if (newVersion) { b.textContent = '⬆ Update'; b.title = `Studyscape ${newVersion.version} is ready. See what's new`; }
+  if (byUser && newVersion) updateModal();
+}
+// "**Group**" lines and "- " bullets from CHANGELOG.md, without the install instructions under the ---
+function notesHtml(text) {
+  const bold = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+  let html = '', list = false;
+  for (const raw of String(text || '').split(/\r?\n---/)[0].split(/\r?\n/)) {
+    const line = raw.trim(), head = line.match(/^(?:\*\*(.+)\*\*|#+\s+(.+))$/), item = line.match(/^[-*]\s+(.+)$/);
+    if (!line) continue;
+    if (item) { html += `${list ? '' : '<ul>'}<li>${bold(item[1])}</li>`; list = true; continue; }
+    if (list) { html += '</ul>'; list = false; }
+    if (head && html) html += '</section>';
+    html += head ? `<section><h4>${esc(head[1] || head[2])}</h4>` : `<p>${bold(line)}</p>`;
+  }
+  return html + (list ? '</ul>' : '') || '<p>Small fixes and improvements.</p>';
+}
+function updateModal() {
+  const u = newVersion; if (!u) return;
+  openModal(`<div class="up-h"><div class="up-logo" aria-hidden="true">⬆</div><div><h2>Studyscape ${esc(u.version)}</h2><p>You have ${esc(u.current)}. Your planner stays exactly as it is.</p></div></div>
+    <div class="notes">${notesHtml(u.notes)}</div>
+    <div class="up-prog hidden" id="upProg"><div class="bar"><i></i></div><span></span></div>
+    <div class="actions" id="upAct"><span class="muted sm">Studyscape closes for a moment and opens again.</span><span class="grow"></span><button class="ghost" data-act="close">Later</button><button class="primary" data-act="installUpdate">Update now</button></div>`);
+  drawUpdating();
+}
+function drawUpdating() {
+  const el = $('#upProg'); if (!el || updating == null) return;
+  el.classList.remove('hidden'); $('#upAct').classList.add('hidden');
+  $('i', el).style.width = updating + '%';
+  $('span', el).textContent = updating >= 100 ? 'Installing. Studyscape will open again in a moment…' : `Downloading… ${updating}%`;
+}
+const appSettings = sec => sec('Version', `<div class="actions" style="margin-top:0"><span>Studyscape ${esc(appVersion)}${newVersion ? ` · ${esc(newVersion.version)} is ready` : ''}</span><span class="grow"></span>
+    ${newVersion ? '<button type="button" class="primary" data-act="updateModal">See what\'s new</button>' : '<button type="button" class="ghost" data-act="checkUpdate">Check for updates</button>'}</div>`,
+  'When there\'s a new version, an ⬆ Update button appears in the top bar. Nothing installs until you click it.')
+  + sec('Running in the background',
   chk('tray', dtPrefs.tray !== false, 'Keep running when I close the window', 'Studyscape waits by the clock so reminders keep coming. Click its icon to open it. Right-click the icon and choose Quit to close it fully.')
   + chk('auto', !!dtPrefs.auto, 'Start when I turn on my computer', 'It starts quietly by the clock, without opening a window.'));
 const autoBackupSettings = sec => desktop ? sec('Automatic backups', `<div id="autoList" class="hint">Looking for backups…</div>
@@ -4091,7 +4394,7 @@ async function fillDesktopSettings() {
     const list = await tauriInvoke('list_backups');
     el.innerHTML = (autoErr ? `<div class="tag risk">Last backup failed: ${esc(autoErr)}</div>` : '') + (list.length ? list.slice(0, 20).map(n => {
       const m = n.match(/^studyscape-(\d{4}-\d{2}-\d{2})(?:-(\d{2})(\d{2})\d{2}-before-(\w+))?\.json$/); if (!m) return '';
-      const why = { import: 'before an import', erase: 'before erasing', sample: 'before loading sample data', term: 'before ending a term', restore: 'before a restore' }[m[4]];
+      const why = { import: 'before an import', erase: 'before erasing', sample: 'before loading sample data', term: 'before ending a term', restore: 'before a restore', update: 'before an update' }[m[4]];
       return `<div class="actions" style="margin-top:4px"><span>💾 ${prettyDate(m[1])}${m[2] ? ` ${fmt(+m[2] * 60 + +m[3])}, ${why || 'extra copy'}` : ''}</span><span class="grow"></span><button type="button" class="ghost sm" data-act="restoreAuto" data-name="${esc(n)}">Restore</button></div>`;
     }).join('') : 'No backups yet. The first one is saved once you have your own courses or deadlines.');
   } catch (e) { el.textContent = `Couldn't read the backup folder: ${e?.message || e}`; }
@@ -4115,9 +4418,20 @@ async function startDesktop() {
     dtPrefs.told = true; saveDt(); sysNotify('Studyscape is still running', 'It\'s by the clock so your reminders keep coming. Right-click the icon there to quit.', 'tray');
   });
   autoBackup(); setInterval(autoBackup, 10 * 60_000);
+  window.__TAURI__.event?.listen('update-progress', e => { updating = Number(e.payload) || 0; drawUpdating(); });
+  try { appVersion = await tauriInvoke('app_version'); } catch { }
+  checkUpdate(); setInterval(checkUpdate, 3 * 3600e3);
 }
 
 Object.assign(actions, {
+  updateModal: () => updateModal(),
+  checkUpdate: () => checkUpdate(true),
+  installUpdate: async () => {
+    if (updating != null) return;
+    updating = 0; drawUpdating(); safetyCopy('update');
+    try { await tauriInvoke('install_update'); }
+    catch (e) { updating = null; updateModal(); toast(`The update didn't work: ${e?.message || e}. Nothing was changed.`); }
+  },
   focusS: el => { const s = findSession(el.dataset.id); if (s) startFocus(s); },
   focusExit: () => endFocus(true),
   focusFull: () => { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.().catch(() => toast('Full screen isn\'t available here')); },
@@ -4314,6 +4628,13 @@ function overOption(t) {
 
 Object.assign(actions, {
   undoRough: () => undoRough(),
+  pickTheme: el => {
+    const k = el.dataset.themeId, sc = $('#modalCard').scrollTop;
+    state.settings.theme = k;
+    state.holidaySkip = currentHoliday() && k !== currentHoliday() ? holidayKey() : null;
+    save(); applyTheme(); settingsModal(); $('#modalCard').scrollTop = sc;
+  },
+  sideReset: () => { delete state.sideOrder; save(); applySideOrder(); toast('Sidebar is back in its usual order'); },
   rpOk: () => applyReplan(false),
   rpGo: () => applyReplan(false),
   rpKeep: () => applyReplan(true),
@@ -4327,11 +4648,192 @@ Object.assign(actions, {
   shortGo: el => { const t = task(el.dataset.task); letGo(t, Math.ceil(plan.risk[t.id] / 5) * 5); save(); render(); toast(`${dur(t.letGo)} let go. ${dur(leftMin(t))} of study still planned.`); },
 });
 
+/* =========================================================
+   Night sky: every 30 minutes you really study lights a star, and every 10 stars finish a constellation.
+   It only ever fills in. Rough days, new terms and deleted items never take a star away.
+   ========================================================= */
+const SKY = [   // points on a 100 × 60 grid, and how they join up
+  ['The Kite', [[50, 3], [70, 18], [50, 36], [30, 18], [54, 41], [47, 45], [54, 49], [48, 53], [56, 56], [64, 58]], '0-1-2-3-0,2-4-5-6-7-8-9'],
+  ['The Fox', [[18, 8], [34, 20], [50, 22], [66, 20], [82, 8], [80, 32], [50, 54], [20, 32], [38, 34], [62, 34]], '0-1-2-3-4-5-6-7-0,8-6-9'],
+  ['The Teacup', [[20, 16], [70, 16], [66, 42], [54, 52], [36, 52], [24, 42], [84, 22], [82, 34], [40, 6], [52, 4]], '0-1-2-3-4-5-0,1-6-7-2,8-9'],
+  ['The Whale', [[6, 34], [18, 20], [40, 14], [62, 20], [76, 32], [88, 22], [96, 12], [92, 30], [70, 46], [30, 48]], '0-1-2-3-4-5-6-7-8-9-0'],
+  ['The Rocket', [[50, 3], [62, 18], [62, 38], [76, 52], [58, 48], [50, 57], [42, 48], [24, 52], [38, 38], [38, 18]], '0-1-2-3-4-5-6-7-8-9-0,2-8'],
+  ['The Owl', [[30, 6], [50, 14], [70, 6], [74, 30], [62, 52], [38, 52], [26, 30], [40, 24], [60, 24], [50, 34]], '0-1-2-3-4-5-6-0,7-9-8'],
+  ['The Key', [[14, 30], [22, 18], [34, 18], [42, 30], [34, 42], [22, 42], [66, 30], [88, 30], [88, 42], [66, 42]], '0-1-2-3-4-5-0,3-6-7-8,6-9'],
+  ['The Swan', [[8, 30], [20, 16], [30, 20], [32, 36], [50, 28], [72, 20], [92, 14], [80, 38], [58, 50], [38, 48]], '0-1-2-3-4-5-6-7-8-9-3'],
+  ['The Mountain', [[4, 54], [24, 24], [34, 34], [52, 6], [66, 28], [76, 20], [96, 54], [44, 20], [60, 20], [78, 6]], '0-1-2-3-4-5-6-0,7-8'],
+  ['The Lighthouse', [[42, 56], [46, 24], [42, 20], [50, 6], [58, 20], [54, 24], [58, 56], [84, 10], [86, 28], [16, 14]], '0-1-2-3-4-5-6-0,4-7,4-8,2-9'],
+  ['The Cat', [[30, 8], [38, 18], [52, 18], [60, 8], [62, 28], [46, 36], [66, 54], [28, 54], [28, 28], [84, 40]], '0-1-2-3-4-5-8-0,8-7-6-4,6-9'],
+  ['The Crown', [[10, 45], [8, 18], [24, 30], [35, 10], [50, 28], [65, 10], [76, 30], [92, 18], [90, 45], [50, 50]], '0-1-2-3-4-5-6-7-8-9-0'],
+];
+const logMin = list => (list || []).reduce((a, l) => a + Math.max(0, toMin(l.end) - toMin(l.start)), 0);
+const skyMin = () => (state.skyKept || 0) + logMin(state.log) + (state.archive || []).reduce((a, t) => a + logMin(t.log), 0);
+const starCount = () => Math.floor(skyMin() / 30);
+// before study time is deleted along with its item: the stars it lit stay
+const keepStars = ids => { state.skyKept = (state.skyKept || 0) + logMin(state.log.filter(l => ids.has(l.taskId))); };
+function skySvg(w, h, big) {
+  const n = starCount(), done = Math.floor(n / 10), lit = n % 10, [name, pts, joins] = SKY[done % SKY.length];
+  const k = Math.min(w * (big ? 0.5 : 0.84) / 100, h * (big ? 0.42 : 0.84) / 60), ox = (w - 100 * k) / 2, oy = big ? h * 0.07 : (h - 60 * k) / 2, P = pts.map(([x, y]) => [ox + x * k, oy + y * k]);
+  let s = '';
+  for (let i = 0; i < Math.min(done * 10, big ? 260 : 90); i++) s += `<circle cx="${((i * 137.51 + 29) % w).toFixed(1)}" cy="${((i * 89.17 + i * i * 0.37 + 11) % h).toFixed(1)}" r="${(0.7 + i * 7 % 5 * 0.22) * (big ? 1.5 : 1)}" class="old" style="opacity:${(0.25 + i * 3 % 5 * 0.11).toFixed(2)}"/>`;
+  for (const chain of joins.split(',')) { const c = chain.split('-').map(Number); for (let i = 1; i < c.length; i++) s += `<line x1="${P[c[i - 1]][0]}" y1="${P[c[i - 1]][1]}" x2="${P[c[i]][0]}" y2="${P[c[i]][1]}" class="${c[i - 1] < lit && c[i] < lit ? 'on' : ''}"/>`; }
+  P.forEach(([x, y], i) => { s += `<circle cx="${x}" cy="${y}" r="${(i < lit ? 2.6 : 1.5) * (big ? 1.7 : 1)}" class="${i < lit ? 'lit' : 'dim'}${i === lit - 1 ? ' newest' : ''}"/>`; });
+  return { svg: `<svg class="skysvg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid slice" aria-hidden="true">${s}</svg>`, n, done, lit, name };
+}
+function renderSky() {
+  const k = skySvg(280, 130);
+  $('#sky').innerHTML = `<div class="card-h"><h3>Your sky</h3><span class="muted sm">${k.n} star${k.n === 1 ? '' : 's'}</span></div>${k.svg}
+    <div class="skycap" title="30 minutes of study lights one star">${k.lit ? `<b>${k.name}</b> · ${10 - k.lit} more star${k.lit === 9 ? '' : 's'}` : k.done ? `✨ <b>${SKY[(k.done - 1) % SKY.length][0]}</b> is complete. Next: ${k.name}` : 'Study 30 minutes to light your first star'}</div>`;
+}
+
+/* =========================================================
+   Hello and goodbye: a full-screen greeting the first time you open Studyscape each day,
+   and a quiet "you're free" when the last block of the day is done.
+   ========================================================= */
+let sceneOn = null, sceneTimer = 0, lastAct = performance.now();
+for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, () => { lastAct = performance.now(); }, true);
+const busyScreen = () => !!sceneOn || !!focus || miniOn || !$('#modal').classList.contains('hidden');
+function showScene(kind, body, secs) {
+  let el = $('#scene');
+  if (!el) { el = document.createElement('div'); el.id = 'scene'; document.body.appendChild(el); }
+  hidePop(); sceneOn = kind;
+  el.className = 'show ' + kind; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', kind === 'hello' ? 'Good day' : 'Day finished');
+  el.innerHTML = `${skySvg(1200, 700, true).svg}<div class="sc-in">${body}</div>`;
+  clearTimeout(sceneTimer); if (secs) sceneTimer = setTimeout(endScene, secs * 1000);
+  $('.primary', el)?.focus();
+}
+function endScene() {
+  if (!sceneOn) return;
+  sceneOn = null; clearTimeout(sceneTimer);
+  const el = $('#scene'); el.classList.add('leaving');
+  setTimeout(() => { if (!sceneOn) { el.className = ''; el.innerHTML = ''; } }, 450);
+}
+function helloLines() {
+  const key = todayStr(), now = nowAbs(), ses = plan.sessions.filter(s => s.date === key && s.abs - s.start + s.end > now), out = [];
+  const yday = ymd(addDays(new Date(), -1));
+  if (lifeBlocks(yday).some(b => b.kind === 'off')) out.push('Yesterday was a rough one. Today is a fresh start, and nothing piled up.');
+  if (state.blocked.includes(key)) out.push('It\'s your day off. Rest up.');
+  else if (ses.length) out.push(`${ses.length} study block${ses.length > 1 ? 's' : ''} today, done by ${fmt(Math.max(...ses.map(s => s.end)))}.`);
+  else out.push(new Date().getHours() < 18 ? 'No study planned today. Enjoy it.' : 'Nothing left to study tonight.');
+  const n = state.tasks.filter(t => isDeadline(t) && !t.done && dueAbs(t) > now).sort((a, b) => dueAbs(a) - dueAbs(b))[0];
+  if (n) { const d = dayNum(n.due) - dayNum(key); out.push(`${n.title} ${isTest(n.type) ? 'is' : 'is due'} ${d === 0 ? 'today' : d === 1 ? 'tomorrow' : d < 7 ? DOW_LONG[parse(n.due).getDay()] : 'on ' + prettyDate(n.due)}.`); }
+  return out;
+}
+function hello() {
+  const h = new Date().getHours(), name = (state.settings.userName || '').trim(), key = todayStr();
+  state.helloDay = key; save();
+  // the greeting already says what the morning digest would
+  remState.fired['g|' + key] = nowAbs(); saveRem(); $$('.remcard.digest').forEach(c => c.remove());
+  const study = plan.sessions.some(s => s.date === key && s.abs - s.start + s.end > nowAbs()), sunday = new Date().getDay() === 0 && logMin(weekLogs(addDays(startOfWeek(new Date()), -7)));
+  showScene('hello', `<p class="sc-date">${DOW_LONG[new Date().getDay()]}, ${MON_LONG[new Date().getMonth()]} ${new Date().getDate()}</p>
+    <h1>Good ${h < 12 ? 'morning' : h < 18 ? 'afternoon' : 'evening'}${name ? `, ${esc(name)}` : ''}</h1>
+    ${helloLines().map(l => `<p>${esc(l)}</p>`).join('')}
+    <div class="sc-act"><button class="primary" data-act="sceneEnd">${h < 12 ? 'Start my day' : 'Let\'s go'}</button>${sunday ? '<button class="ghost" data-act="helloRecap">✨ See how last week went</button>' : ''}</div>
+    ${study ? '<button class="link" data-act="helloRough">Not today? Make it a rough day</button>' : ''}`);
+}
+function maybeHello() {
+  if (state.settings.hello && !state.demo && !loadIssue && (state.tasks.length || state.courses.length) && state.helloDay !== todayStr() && new Date().getHours() >= 4 && document.hasFocus() && !busyScreen()) hello();
+}
+window.addEventListener('focus', () => setTimeout(maybeHello, 150));
+setInterval(() => { if (performance.now() - lastAct > 10 * 60_000) maybeHello(); }, 30_000);   // left open overnight
+
+// "you're free": only right after you finish something, and only once a day
+let doneToday = null, finishing = false;
+function watchFinish() {
+  const key = todayStr(), n = state.log.filter(l => l.date === key).length, was = doneToday;
+  doneToday = { key, n };
+  if (was && was.key === key && n > was.n) finishing = true;
+  if (was && n < was.n) finishing = false;
+  if (!finishing || !state.settings.goodbye || state.finishDay === key) return;
+  const more = plan.sessions.some(s => s.date === key && s.abs - s.start + s.end > nowAbs()), asks = pendingCheckins().some(p => p.date === key);
+  if (more || currentMode().kind === 'off') { finishing = false; return; }
+  if (asks || busyScreen() || replanOpen()) return;   // wait until the screen is clear
+  finishing = false; state.finishDay = key; save();
+  setTimeout(() => { if (!busyScreen()) goodbye(); }, 1100);
+}
+function goodbye() {
+  const m = logMin(state.log.filter(l => l.date === todayStr())), stars = Math.floor(skyMin() / 30) - Math.floor((skyMin() - m) / 30);
+  showScene('goodbye', `<h1>That's it for today.</h1><p class="sc-free">You're free.</p>
+    <p>${dur(m)} studied${stars ? `, ${stars} new star${stars > 1 ? 's' : ''} in your sky` : ''}.</p>`, 8);
+}
+document.addEventListener('click', e => { if (sceneOn === 'goodbye' && e.target.closest('#scene')) endScene(); });
+
+/* ---------- week recap ---------- */
+const weekLogs = ws => { const a = ymd(ws), b = ymd(addDays(ws, 6)); return state.log.filter(l => l.date >= a && l.date <= b); };
+function recapModal(wsKey) {
+  const ws = wsKey ? parse(wsKey) : startOfWeek(addDays(new Date(), new Date().getDay() === 0 ? -1 : 0)), wk = ymd(ws), end = ymd(addDays(ws, 6)), now = end >= todayStr();
+  const logs = weekLogs(ws), m = logMin(logs), days = [...Array(7)].map((_, i) => { const k = ymd(addDays(ws, i)); return { k, m: logMin(logs.filter(l => l.date === k)) }; });
+  const best = days.reduce((a, d) => d.m > a.m ? d : a), top = Math.max(60, best.m), by = {};
+  for (const l of logs) { const c = task(l.taskId)?.courseId || ''; by[c] = (by[c] || 0) + toMin(l.end) - toMin(l.start); }
+  const fin = state.tasks.filter(t => t.done && !t.autoDone && t.doneAt >= wk && t.doneAt <= end), sat = state.tasks.filter(t => isTest(t.type) && t.due >= wk && t.due <= end && dueAbs(t) <= nowAbs());
+  const goals = goalTargets().flatMap(g => goalLines(wk, g.id).map(l => goalDone(wk, g.id, l))), gd = goals.filter(Boolean).length;
+  const list = [...fin.map(t => t.title), ...sat.map(t => `sat ${t.title}`)];
+  openModal(`<div class="recap"><div class="rc-nav"><button class="icon" data-act="recapGo" data-wk="${ymd(addDays(ws, -7))}" title="Week before">‹</button><span>${MON[ws.getMonth()]} ${ws.getDate()} – ${MON[parse(end).getMonth()]} ${parse(end).getDate()}</span><button class="icon" data-act="recapGo" data-wk="${ymd(addDays(ws, 7))}" title="Week after" ${now ? 'disabled' : ''}>›</button></div>
+    <div class="rc-big"><b>${m ? dur(m) : 'A quiet week'}</b><span>${m ? `studied ${now ? 'so far' : 'this week'}` : 'No study logged. Those happen, and they\'re allowed.'}</span></div>
+    ${m ? `<div class="rc-bars">${days.map(d => `<div class="${d === best ? 'best' : ''}"><i style="height:${Math.round(d.m / top * 100)}%"></i><span>${DOW[parse(d.k).getDay()][0]}</span></div>`).join('')}</div>
+    <div class="rc-tiles"><div><b>${DOW_LONG[parse(best.k).getDay()]}</b><span>best day, ${dur(best.m)}</span></div>
+      <div><b>⭐ ${Math.floor(m / 30)}</b><span>star${Math.floor(m / 30) === 1 ? '' : 's'} lit</span></div>
+      <div><b>${goals.length ? `${gd}/${goals.length}` : '–'}</b><span>goals</span></div></div>
+    <div class="rc-courses">${Object.entries(by).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([id, x]) => `<span style="--c:${course(id).color}">${courseName(course(id))} <b>${dur(x)}</b></span>`).join('')}</div>` : ''}
+    ${list.length ? `<p class="rc-fin">🎉 Finished: ${esc(list.slice(0, 6).join(', '))}${list.length > 6 ? ` and ${list.length - 6} more` : ''}</p>` : ''}</div>
+    <div class="actions"><span class="grow"></span><button class="primary" data-act="close">Done</button></div>`);
+}
+
+/* =========================================================
+   Mini window (desktop app): the whole window shrinks to a small timer that stays on top of everything.
+   ========================================================= */
+let miniOn = false;
+async function setMini(on) {
+  if (!desktop || on === miniOn) return;
+  try { await tauriInvoke('set_mini', { on }); } catch (e) { return toast(`Couldn't change the window: ${e?.message || e}`); }
+  miniOn = on; document.body.classList.toggle('mini', on);
+  hidePop(); if (on) $('#modal').classList.add('hidden');
+  render(); drawMini();
+}
+function drawMini() {
+  let el = $('#mini');
+  if (!miniOn) { if (el) el.innerHTML = ''; return; }
+  if (!el) { el = document.createElement('div'); el.id = 'mini'; document.body.appendChild(el); }
+  const now = new Date(), ask = pendingCheckins().filter(p => !state.ciLater?.includes(p.id))[0], abs = nowAbs(), s = plan.sessions.find(x => x.abs - x.start + x.end > abs), t = ask ? task(ask.taskId) : s && task(s.taskId), live = !ask && s && s.abs <= abs;
+  let big = '🌙', small = 'Nothing planned', w = 0;
+  if (ask) { big = 'Done?'; small = 'Block ended. How did it go?'; w = 100; }
+  else if (live) {
+    const end = parse(s.date), st = parse(s.date); end.setMinutes(s.end); st.setMinutes(s.start);
+    const sec = Math.max(0, Math.ceil((end - now) / 1000)), h = Math.floor(sec / 3600);
+    big = `${h ? h + ':' + pad(Math.floor(sec % 3600 / 60)) : Math.floor(sec / 60)}:${pad(sec % 60)}`; small = `until ${fmt(s.end)}`; w = clamp((now - st) / (end - st) * 100, 0, 100);
+  } else if (currentMode().kind === 'off') small = 'Resting tonight';
+  else if (s) { big = countdown(s.abs - abs).replace(/^in /, ''); small = `until your next block, ${dayName(s.date) === 'today' ? '' : dayName(s.date) + ' '}${fmt(s.start)}`; }
+  const key = [ask?.id, s?.id, live, currentMode().kind].join();
+  if (el.dataset.key !== key || !el.innerHTML) {
+    el.dataset.key = key; el.style.setProperty('--c', t ? course(t.courseId).color : 'var(--accent)');
+    el.innerHTML = `<div class="mn-top" data-tauri-drag-region><b data-tauri-drag-region>${t ? `${course(t.courseId).icon || ''} ${esc(t.title)}` : 'Studyscape'}</b>
+        ${live ? `<button data-act="miniDone" title="Mark this block done">✓</button>` : ''}<button data-act="miniOff" title="Back to the full window">⤢</button></div>
+      <div class="mn-mid" data-tauri-drag-region><span class="mn-big" data-tauri-drag-region></span><span class="mn-small" data-tauri-drag-region></span>${ask ? '<button class="primary sm" data-act="miniOff">Check in</button>' : ''}</div><div class="mn-bar"><i></i></div>`;
+  }
+  $('.mn-big', el).textContent = big; $('.mn-small', el).textContent = small; $('.mn-bar i', el).style.width = w + '%';
+}
+setInterval(() => { if (miniOn) drawMini(); }, 1000);
+
+Object.assign(actions, {
+  undo: () => stepBack(), redo: () => stepForward(),
+  sceneEnd: () => endScene(),
+  helloRough: () => { endScene(); roughDay(); },
+  helloRecap: () => { endScene(); recapModal(); },
+  recap: () => recapModal(),
+  recapGo: el => recapModal(el.dataset.wk),
+  helloTest: () => { closeModal(); hello(); },
+  miniOn: () => setMini(true), miniOff: () => setMini(false),
+  miniDone: el => { if (focus) { setMini(false); return actions.focusDone(); } const s = plan.sessions.find(x => x.abs <= nowAbs() && x.abs - x.start + x.end > nowAbs()); if (s) actions.doneS({ dataset: { id: s.id }, getBoundingClientRect: () => el.getBoundingClientRect() }); drawMini(); },
+  iconPick: el => { ui.iconFor = ui.iconFor === el.dataset.cid ? null : el.dataset.cid; coursesModal(); },
+  iconSet: el => { const c = state.courses.find(x => x.id === el.dataset.cid); if (el.dataset.icon) c.icon = el.dataset.icon; else delete c.icon; ui.iconFor = null; save(); coursesModal(); },
+});
+
 /* ---------- go ---------- */
 render();
 releaseHeld();
 checkReminders();
 startDesktop();
+setTimeout(maybeHello, 400);
 syncBadge();
 if (sync.gistId) setTimeout(() => pushSync(), 3000);   // catch up on open (e.g. after a restart)
 setInterval(() => { if ($('#pop').classList.contains('hidden') && $('#modal').classList.contains('hidden') && !drag) render(); }, 60_000);
