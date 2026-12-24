@@ -22,9 +22,10 @@
   (changeable in settings)
 - Dynamically mixes subjects, makes sure your aren't stuck on one subject
 - Splits work into sessions (max length is adjustable in settings)
-- Daily limit: never plans more than 3h of study on one day (changeable or off in settings)
+- Daily limit: plans up to 3h of study on one day (changeable or off in settings)
     - Classes and events don't count, and blocks you place yourself can go over
-    - If something won't fit, it asks: go over on one day, or leave it short
+    - Deadlines win: an assignment that won't fit goes over by just what's missing, and it tells you
+    - Quiz and exam study stays under the limit, and it asks: go over on one day, leave it short, or let it go
 - Leaves gaps for classes (before and after)
 - Can mark a whole day off, adjusts to chosen day
 - Can select "Can't make it" on a session
@@ -100,7 +101,7 @@
 - "Break" boxes can be assigned and adjusted between study sesh in short gaps
 - Classes can be hidden from the calendar (setting)
 # TOP BAR
-- Week / Month, School/Life, Menu, Settings and + New
+- Week / Month, School/Life, Menu, Mini (desktop app), Settings and + New
 - Menu: Goals, Grades, Courses, Free time and Phone
 - Only the most important notice shows, "+2 more" opens the rest
 # SIDEBAR
@@ -118,8 +119,10 @@
 # WEEK RECAP
 - Menu, Week recap: hours, best day, stars, goals and what you finished, on one card (also offered on Sundays)
 # MINI WINDOW (DESKTOP APP)
-- Menu, Mini window: shrinks Studyscape to a small timer that stays on top of other windows
-- Drag it anywhere, click the arrows to go back
+- "Mini" button next to Menu: shrinks Studyscape to a small timer that stays on top of other windows
+- Drag it anywhere, even to another screen
+- Pull the corner or an edge to make it bigger or smaller, the text grows with it
+- Remembers where you left it and how big, click the arrows to go back
 # THEMES
 - Pick one in Settings, Look: Nebula, Ocean, Forest, Sunset, Rose, Coffee, Midnight
 - Holiday themes with floating decorations: Christmas, New Year, Valentine's, St. Patrick's, Easter, 4th of July, Halloween, Thanksgiving
@@ -144,7 +147,7 @@
 - Stats: Listed at bottom of side section
     - Study hours this week
     - Hours left
-    - Day streak
+    - Day streak (rough days and days off pause it)
     - Done v. Planned
 - CONFETTI IF FINISHED
 - Auto-archive: finished items older than 2 weeks fold away so lists stay short
@@ -189,13 +192,16 @@
 - Picks itself automatically based on your free time windows
 # ROUGH DAY
 - Tired or burnt out? "Rough day" on Up Next (or in the School/Life button) clears tonight in one tap
+- Something to hand in by the end of tomorrow stays, everything else gets out of the way
 - Shows what happens to the work:
-    - Spread out gently: moved to later days, never past your daily limit
+    - Spread out gently: moved to later days, under your daily limit
     - Let go: study for a quiz or exam more than 3 days away, up to a quarter of its study time
 - "Keep it all" lets nothing go, "Change" lets you pick
 - Let go study never counts as studied, and can be added back from the quiz or exam
 - Undo until midnight
 - "Didn't get to it" follows the same rules
+- "Last night was rough": mark it the next day (greeting, check-in card or School/Life button)
+- Rough days and days off pause your streak, they never break it
 # AVOIDING BURNOUT
 - Load meter: Light / Normal / Heavy for every day and the whole week
     - Warns if next week is heavy before it hits

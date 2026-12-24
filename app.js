@@ -193,7 +193,7 @@ function load() {
       const st = migrate(s);
       st.courses.forEach(c => { c.meetings ||= []; });
       st.created ||= Date.now();
-      st.life = (st.life || []).filter(b => b.date >= ymd(addDays(new Date(), -90)));
+      st.life = (st.life || []).filter(b => b.kind === 'off' || b.date >= ymd(addDays(new Date(), -90)));   // rough days are kept: they pause the streak
       // sample data saved before class times existed: give it some
       if (st.demo && !st.courses.some(c => c.meetings.length)) {
         const m = demoMeetings(); st.courses.forEach(c => { c.meetings = m[c.id] || []; });
@@ -254,7 +254,7 @@ const save = () => {
 };
 
 const ui = { mode: 'week', anchor: new Date(), scrolled: false, showDone: false };
-let plan = { sessions: [], risk: {}, overdue: [], longBreaks: [], late: {} };
+let plan = { sessions: [], risk: {}, overdue: [], longBreaks: [], late: {}, over: {} };
 
 const course = id => state.courses.find(c => c.id === id) || { id: '', name: 'General', color: NEUTRAL };
 const courseName = (c, or = 'General') => `${c.icon ? c.icon + ' ' : ''}${esc(c.name || or)}`;
@@ -471,7 +471,8 @@ const studyOn = (p, key) => state.log.filter(l => l.date === key).reduce((a, l) 
   + p.sessions.filter(x => x.date === key).reduce((a, x) => a + x.end - x.start, 0);
 // less: { taskId: minutes } plans as if that much less were needed (for comparing plans without changing anything)
 function schedule(less = {}) {
-  const p = planOnce(less), short = x => Object.values(x.risk).reduce((a, m) => a + m, 0);
+  // what a plan costs: time that doesn't fit, plus time past your daily limit
+  const p = planOnce(less), short = x => Object.values(x.risk).reduce((a, m) => a + m, 0) + Object.values(x.over).reduce((a, o) => a + o.min, 0);
   if (!state.settings.dayLimit || !short(p)) return p;
   // with a daily limit there's less room to mix subjects: if something came up short, try strictly by due date
   const strict = planOnce(less, true);
@@ -604,6 +605,37 @@ function planOnce(less, strict = false, noLimit = false) {
     }
   }
 
+  /* Deadlines win: an assignment that won't fit under the daily limit goes past it, by only what's missing, on the
+     lightest days first. Study for a quiz or exam stays under the limit (it can be let go; an assignment can't). */
+  const over = {};
+  if (S.dayLimit && !noLimit) {
+    // you've already done your limit today: only come back to tonight if no other day works
+    const didToday = logMin(state.log.filter(l => l.date === todayStr())) >= limitFor(todayStr());
+    const endOfStep = id => Math.max(0, ...sessions.filter(x => x.step === id).map(x => x.abs + x.end - x.start));
+    for (const j of jobs.filter(j => j.rem > 0 && isWork(j.t.type)).sort((a, b) => a.hard - b.hard)) {
+      while (j.rem > 0 && !(j.after?.rem > 0)) {
+        const from = Math.max(j.opens, j.after ? endOfStep(j.after.step.id) : 0), need = Math.max(MIN_SESSION, Math.ceil(j.rem / 5) * 5);
+        let gap = null;
+        for (const w of wins) {
+          if (w.s >= j.hard) break;
+          const dn = Math.floor(w.s / 1440), day = dn * 1440, load = (used[dn] || 0) + (dn === today && didToday ? 1e5 : 0);
+          if (gap && load >= gap.load) continue;
+          const taken = sessions.filter(x => x.abs < w.e && w.s < x.abs + x.end - x.start + S.breakMin).map(x => [x.abs - day - S.breakMin, x.abs - day + x.end - x.start + S.breakMin]);
+          const hit = subtract([[Math.max(w.s, from) - day, Math.min(w.e, j.hard) - day]].filter(([a, b]) => b > a), taken).find(([a, b]) => b - a >= MIN_SESSION);
+          if (hit) gap = { dn, load, s: hit[0], room: hit[1] - hit[0] };
+        }
+        if (!gap) break;
+        let len = Math.min(need, gap.room, S.maxSession);
+        if (need - len > 0 && need - len < MIN_SESSION) len = need <= gap.room ? need : Math.max(MIN_SESSION, len - MIN_SESSION);
+        const date = ymd(fromDayNum(gap.dn));
+        sessions.push({ id: `${j.t.id}@${gap.dn * 1440 + gap.s}`, taskId: j.t.id, abs: gap.dn * 1440 + gap.s, date, start: gap.s, end: gap.s + len, step: j.step?.id, over: true });
+        j.rem -= len; used[gap.dn] = (used[gap.dn] || 0) + len;
+        const past = used[gap.dn] - limitFor(date);
+        if (past > 0) { const o = over[date] ||= { min: 0, ids: [] }; o.min = past; if (!o.ids.includes(j.t.id)) o.ids.push(j.t.id); }
+      }
+    }
+  }
+
   // name the sessions so each one has a clear purpose
   sessions.sort((a, b) => a.abs - b.abs);
   const byTask = {}, late = {};
@@ -627,7 +659,7 @@ function planOnce(less, strict = false, noLimit = false) {
 
   const risk = {};
   for (const j of jobs) if (j.rem > 0) risk[j.t.id] = (risk[j.t.id] || 0) + j.rem;
-  return { sessions, risk, overdue, longBreaks, late };
+  return { sessions, risk, overdue, longBreaks, late, over };
 }
 
 /* ---------- "Right now" mode ---------- */
@@ -840,6 +872,7 @@ function renderBanner() {
     html += `<div class="banner warn"><span>🔥 Heads up: ${upcomingRisk.map(k => DOW[parse(k).getDay()]).join(', ')} each have ${state.settings.schoolMax}h+ of school back to back. That's a burnout risk. Consider taking an evening off or moving work to a lighter day.</span><span class="grow"></span>
       <button class="ghost sm" data-act="dismissBurnout">Got it</button><button class="primary sm" data-act="planWeek">Rebalance my week</button></div>`;
   }
+  if (!state.demo) html += overBanner();
   if (state.demo) {
     html += `<div class="banner"><span>👋 You're looking at sample data so you can see how it works.</span><span class="grow"></span>
       <button class="ghost sm" data-act="startFresh">Start fresh with my own</button></div>`;
@@ -853,7 +886,15 @@ function renderBanner() {
   all.forEach((b, i) => { el.append(b); b.classList.toggle('tucked', i > 0 && !ui.allBanners); });
   all[0].insertAdjacentHTML('beforeend', `<button class="link" data-act="moreBanners">${ui.allBanners ? 'Show less' : `+${all.length - 1} more`}</button>`);
 }
-const BANNER_ORDER = ['shortLeave', 'avail', 'limitOk', 'dismissBurnout', 'planWeek', 'startFresh', 'autoYes', 'export'];
+const BANNER_ORDER = ['shortLeave', 'avail', 'overOk', 'limitOk', 'dismissBurnout', 'planWeek', 'startFresh', 'autoYes', 'export'];
+// an assignment took a day past the limit: say so once, in one line
+const overKey = () => Object.entries(plan.over).map(([k, o]) => k + o.ids.join()).join('|');
+function overBanner() {
+  const list = Object.entries(plan.over).sort(); if (!list.length || replanOpen() || state.overOk === overKey()) return '';
+  const names = [...new Set(list.flatMap(([, o]) => o.ids))].map(id => esc(task(id).title)), where = k => dayName(k) === 'today' ? 'today' : `on ${dayName(k)}`;
+  return `<div class="banner"><span>${names.slice(0, 2).join(' and ')}${names.length > 2 ? ` and ${names.length - 2} more` : ''} ${names.length > 1 ? 'need' : 'needs'} extra time to get done: ${list.slice(0, 3).map(([k, o], i) => `${dur(o.min)} over${i ? '' : ` your ${dur(limitFor(k))} limit`} ${where(k)}`).join(', ')}${list.length > 3 ? ` and ${list.length - 3} more days` : ''}.</span><span class="grow"></span>
+    <button class="ghost sm" data-act="limitChange">Change limit</button><button class="primary sm" data-act="overOk">OK</button></div>`;
+}
 /* Work that doesn't fit. If your daily limit is the reason, ask about the soonest one: go past it on one day,
    or leave it short. If it wouldn't fit even without the limit, it needs more free time. */
 let shortMemo = { key: '' };
@@ -902,10 +943,22 @@ function renderGoals() {
 function renderNext() {
   const el = $('#nextCard'), now = nowAbs();
   const s = plan.sessions.find(x => x.abs - x.start + x.end > now);
+  const kept = currentMode().kind === 'off' ? roughLeft() : [];
+  if (kept.length) {
+    const x = kept[0], t = task(x.taskId), more = new Set(kept.map(k => k.taskId)).size - 1, min = kept.filter(k => k.taskId === t.id).reduce((a, k) => a + k.end - Math.max(k.start, k.abs <= now ? nowMin() : 0), 0);
+    el.style.setProperty('--c', course(t.courseId).color);
+    el.innerHTML = `<div class="eyebrow">🌙 ${roughHead(kept)}</div><h4>${iconOf(t)}${esc(t.title)}</h4>
+      <div class="count">${dur(min)}</div><div class="sub sm">${dueText(t)}${more ? `, then ${esc(task(kept.find(k => k.taskId !== t.id).taskId).title)}` : '. Everything else is out of the way.'}</div>
+      <div class="row" style="margin-top:12px"><button class="primary" data-act="focusS" data-id="${x.id}">${x.abs <= now ? '▶ Focus' : '▶ Start now'}</button><button class="ghost" data-act="finishS" data-id="${x.id}">🎉 Finished it</button></div>
+      ${canUndoRough() ? '<div class="row" style="margin-top:8px"><button class="ghost sm" data-act="undoRough">Undo rough day</button></div>' : ''}`;
+    return;
+  }
   if (currentMode().kind === 'off') {
+    const soon = dueTomorrow()[0];
     el.style.setProperty('--c', '#818cf8');
     el.innerHTML = `<div class="eyebrow">Tonight</div><h4>🌙 Resting tonight</h4>
       <div class="sub">${s ? `Next up: ${esc(task(s.taskId).title)}, ${prettyDate(s.date)} at ${fmt(s.start)}.` : 'Nothing else is planned.'}</div>
+      ${soon && soon.id !== s?.taskId ? `<div class="sub">⏳ ${esc(soon.title)} is ${dueText(soon)}.</div>` : ''}
       ${canUndoRough() ? '<div class="row" style="margin-top:12px"><button class="ghost" data-act="undoRough">Undo</button></div>' : ''}`;
     return;
   }
@@ -933,7 +986,7 @@ function renderNext() {
       <button class="ghost" data-act="doneS" data-id="${s.id}">✓ Mark done</button>
       <button class="ghost more" id="nextMore" data-act="nextMore" data-id="${s.id}" title="Push, finished it, can't make it" aria-label="More choices" aria-haspopup="true">⋯</button>
 </div>
-    ${s.date === todayStr() ? '<button class="ghost roughbtn" data-act="modeOff">🌙 Rough day<small>Clears tonight without piling up your week</small></button>' : ''}`;
+    ${s.date === todayStr() ? '<button class="ghost roughbtn" data-act="modeOff">🌙 Rough day<small>Clears tonight, except something due tomorrow</small></button>' : ''}`;
 }
 
 function countdown(m) {
@@ -1077,6 +1130,16 @@ function renderDeadlines() {
     + (ui.showArchived ? archived.map(row).join('') : '');
 }
 
+// Days studied in a row, ending today (or yesterday). Rough days and days off pause it: they don't count and don't break it.
+const restDay = k => state.blocked.includes(k) || lifeBlocks(k).some(b => b.kind === 'off');
+function streak(from = new Date()) {
+  const on = new Set(state.log.map(l => l.date)), first = [...on].sort()[0], today = todayStr(); let n = 0;
+  for (let d = addDays(from, 0); first && ymd(d) >= first; d = addDays(d, -1)) {
+    const k = ymd(d);
+    if (on.has(k)) n++; else if (k !== today && !restDay(k)) break;
+  }
+  return n;
+}
 function renderStats() {
   const ws = startOfWeek(new Date()), today = todayStr();
   const days = [...Array(7)].map((_, i) => ymd(addDays(ws, i)));
@@ -1085,17 +1148,14 @@ function renderStats() {
   for (const s of plan.sessions) planBy[s.date] = (planBy[s.date] || 0) + s.end - s.start;
   const wkDone = days.reduce((a, d) => a + (doneBy[d] || 0), 0);
   const wkPlan = days.reduce((a, d) => a + (planBy[d] || 0), 0);
-  // streak: consecutive days with a completed session, ending today (or yesterday)
-  let streak = 0, d = new Date();
-  if (!doneBy[ymd(d)]) d = addDays(d, -1);
-  while (doneBy[ymd(d)]) { streak++; d = addDays(d, -1); }
+  const run = streak(), paused = run && !doneBy[today] && restDay(today);
   const max = Math.max(60, ...days.map(k => (doneBy[k] || 0) + (planBy[k] || 0)));
   $('#stats').innerHTML = `
     <div class="card-h"><h3>This week</h3></div>
     <div class="stat-tiles">
       <div class="tile"><b>${hrs(wkDone)}</b><span>studied</span></div>
       <div class="tile"><b>${hrs(wkPlan)}</b><span>to go</span></div>
-      <div class="tile"><b>${streak}🔥</b><span>day streak</span></div>
+      <div class="tile" title="Rough days and days off pause your streak. They never break it."><b>${run}🔥</b><span>${paused ? 'streak, paused' : 'day streak'}</span></div>
     </div>
     <div class="bars">${days.map(k => `<div class="bcol" title="${prettyDate(k)}: ${dur(doneBy[k] || 0)} done, ${dur(planBy[k] || 0)} planned">
       <i class="d" style="height:${(doneBy[k] || 0) / max * 100}%"></i><i class="p" style="height:${(planBy[k] || 0) / max * 100}%"></i></div>`).join('')}</div>
@@ -1402,8 +1462,7 @@ function showPop(target) {
     const item = (act, icon, name, sub) => `<button class="mm-opt" data-act="${act}">${icon} ${name}<small>${sub}</small></button>`;
     html = item('goals', '🎯', 'Goals', 'What you want done this week') + item('grades', '📊', 'Grades', 'Your scores and what you need next')
       + item('courses', '🎓', 'Courses', 'Classes, times and colors') + item('avail', '🕑', 'Free time', 'When the planner can put study')
-      + item('phone', '📲', `Phone${syncDot()}`, 'Send your calendar to your iPhone') + item('recap', '✨', 'Week recap', 'How your week went, on one card')
-      + (desktop ? item('miniOn', '▣', 'Mini window', 'A small timer that stays on top') : '');
+      + item('phone', '📲', `Phone${syncDot()}`, 'Send your calendar to your iPhone') + item('recap', '✨', 'Week recap', 'How your week went, on one card');
   } else if (target.id === 'nextMore' && !ui.pushOpen) {
     const s = findSession(target.dataset.id); if (!s) return;
     const t = task(s.taskId);
@@ -1420,7 +1479,7 @@ function showPop(target) {
         <div class="mm-labels">${['Gym', 'Work', 'Family', 'Errands', 'Social', 'Rest'].map(l => `<button type="button" data-act="mLabel" data-l="${l}">${l}</button>`).join('')}</div>
         <input type="text" id="mmLabel" placeholder="or type what you're doing" value="${m.block && m.kind === 'life' ? esc(m.block.label) : ''}">
         <div class="mm-durs">${[['30', '30 min'], ['60', '1 hour'], ['120', '2 hours'], ['tonight', 'Until tonight']].map(([v, l]) => `<button type="button" class="ghost sm" data-act="modeLife" data-mins="${v}">${l}</button>`).join('')}</div></div>
-      <button class="mm-opt ${m.kind === 'off' ? 'on' : ''}" data-act="modeOff">🌙 Rough day<small>Clears tonight without piling up your week</small></button>`;
+      <button class="mm-opt ${m.kind === 'off' ? 'on' : ''}" data-act="modeOff">🌙 Rough day<small>Clears tonight, except something due tomorrow</small></button>${canMarkLast() ? `<button class="mm-opt" data-act="lastNight">🌙 Last night was rough<small>Pauses your streak and takes care of what you missed</small></button>` : ''}`;
   } else if (target.dataset.life) {
     const b = (state.life || []).find(x => x.id === target.dataset.life); if (!b) return;
     const live = b === activeLife();
@@ -2042,7 +2101,7 @@ function settingsModal() {
   if (tab === 'plan') body =
     sec('Daily limit', `<div class="row3">
       ${sel('Most study in one day', 'dayLimit', [0, ...Array.from({ length: 15 }, (_, i) => 60 + i * 30)], S.dayLimit, v => v ? dur(v) : 'no limit')}</div>`,
-      'The planner never goes past this by itself, so there\'s room when a day goes wrong. Classes and events don\'t count.')
+      'This leaves room for when a day goes wrong. The planner only goes past it when an assignment wouldn\'t get done in time. Classes and events don\'t count.')
     + sec('Study sessions', `<div class="row3">
       ${sel('Max session', 'maxSession', [30, 45, 60, 90, 120], S.maxSession, v => dur(v))}
       ${sel('Break between', 'breakMin', [0, 5, 10, 15, 20], S.breakMin, v => v ? v + ' min' : 'none')}
@@ -2091,7 +2150,7 @@ function settingsModal() {
       ${sel('Burnout warning at', 'schoolMax', [7, 8, 9, 10, 11, 12], S.schoolMax ?? 10, v => v + 'h of school a day')}</div>
       ${balanceHtml(startOfWeek(new Date()))}`,
       'School = classes, study (done and planned) and research. Life = 🏠 life time, misc events and timed special dates. You get a 🔥 warning when school hits your limit 3 days in a row.')
-    + sec('Right now mode', `<p class="hint" style="margin-top:0">Use the <b>${esc($('#modePill')?.textContent.replace(' ▾', '') || 'mode')}</b> button in the top bar to say what you're doing. <b>🏠 Life stuff</b> for 30 min to the rest of the evening moves study out of the way and pauses study reminders. <b>🌙 Rough day</b> clears tonight, and no other day goes over your daily limit to make up for it. With nothing chosen it assumes 🎓 School inside your free time and 🏠 Life outside it.</p>`);
+    + sec('Right now mode', `<p class="hint" style="margin-top:0">Use the <b>${esc($('#modePill')?.textContent.replace(' ▾', '') || 'mode')}</b> button in the top bar to say what you're doing. <b>🏠 Life stuff</b> for 30 min to the rest of the evening moves study out of the way and pauses study reminders. <b>🌙 Rough day</b> clears tonight, except something you have to hand in tomorrow. With nothing chosen it assumes 🎓 School inside your free time and 🏠 Life outside it.</p>`);
   if (tab === 'look') {
     const now = shownTheme(), hol = currentHoliday(), tile = ([k, t]) => `<button type="button" class="theme ${now === k ? 'on' : ''}" data-act="pickTheme" data-theme-id="${k}" aria-pressed="${now === k}">
       <i style="background:linear-gradient(135deg, ${t.accent}, ${t.mid} 50%, ${t.accent2})">${t.icon || ''}</i>${t.name}<small>${t.holiday ? (t.when ? t.when : 'pick any time') : t.sub}</small></button>`;
@@ -2832,7 +2891,7 @@ function checkinHtml(p, n = 1) {
     </div>
     ${more ? `<div class="ci-more"><span>About how much did you get through? The rest is planned again.</span>
       <div class="ci-chips">${parts.map(m => `<button class="ghost sm" data-act="ciPart" data-pin="${p.id}" data-min="${m}">${dur(m)}</button>`).join('')}</div></div>` : ''}
-    <div class="ci-f"><button class="link" data-act="ciLater">Ask me later</button></div>`;
+    <div class="ci-f">${lastLink(p.date)}<button class="link" data-act="ciLater">Ask me later</button></div>`;
   }
   return `<div class="ci-h"><span>⏱ Block ended · ${day} ${fmt(st)} – ${fmt(en)}</span>${n > 1 ? `<span class="ci-n">1 of ${n}</span>` : ''}</div>
     <b class="ci-t">${esc(t.title)}</b>
@@ -2850,7 +2909,7 @@ function checkinHtml(p, n = 1) {
         ${left ? `<button class="primary sm" data-act="ciLog" data-pin="${p.id}" data-add="0">Sounds right</button>` : ''}
         ${[30, 60, 120, ...(left ? [] : [180])].map(m => `<button class="ghost sm" data-act="ciLog" data-pin="${p.id}" data-add="${m}">+${dur(m)}</button>`).join('')}
       </div></div>` : ''}
-    <div class="ci-f"><button class="link" data-act="ciLater">Ask me later</button></div>`;
+    <div class="ci-f">${lastLink(p.date)}<button class="link" data-act="ciLater">Ask me later</button></div>`;
 }
 function missedHtml() {
   const ms = state.missed.filter(m => task(m.taskId)), mins = ms.reduce((a, m) => a + toMin(m.end) - toMin(m.start), 0);
@@ -2859,7 +2918,8 @@ function missedHtml() {
     <span class="ci-s">${ms.slice(0, 3).map(m => `${esc(task(m.taskId).title)} · ${m.date === todayStr() ? 'today' : prettyDate(m.date)} ${fmt(toMin(m.start))}`).join('<br>')}${ms.length > 3 ? `<br>+${ms.length - 3} more` : ''}</span>
     <div class="ci-q">They've already been moved into your upcoming free time.</div>
     <div class="ci-a"><button class="primary" data-act="missedOk">👍 Got it</button>
-      <button class="ghost" data-act="missedDid">I actually did them (log the time)</button></div>`;
+      <button class="ghost" data-act="missedDid">I actually did them (log the time)</button></div>
+    ${ms.some(m => m.date === yesterday()) ? `<div class="ci-f">${lastLink(yesterday())}</div>` : ''}`;
 }
 function renderCheckin() {
   let el = $('#checkin');
@@ -4300,6 +4360,7 @@ document.addEventListener('change', e => {
    ========================================================= */
 const tauriInvoke = window.__TAURI__?.core?.invoke;
 const desktop = !!tauriInvoke;
+$('#miniBtn')?.classList.toggle('hidden', !desktop);   // the mini window needs the desktop app
 const AUTO_KEY = 'studyscape.autobackup', DT_KEY = 'studyscape.desktop';
 const dtPrefs = (() => { try { return JSON.parse(localStorage.getItem(DT_KEY)) || {}; } catch { return {}; } })();
 const saveDt = () => localStorage.setItem(DT_KEY, JSON.stringify(dtPrefs));
@@ -4509,15 +4570,28 @@ function openReplan(kind, items, brief = false) {
   } else { state.replan = { kind, date: todayStr(), items, brief }; ui.rpEdit = false; }
   save(); render();
 }
+const dueTomorrow = () => { const end = ymd(addDays(new Date(), 1)); return state.tasks.filter(t => isWork(t.type) && !t.done && t.due <= end && dueAbs(t) > nowAbs() && leftMin(t) > 0); };
+// what's still to do tonight on a rough day
+const roughLeft = () => plan.sessions.filter(x => x.date === todayStr() && x.end > nowMin() && (state.pins || []).some(p => p.id === x.pinId && p.rough));
+const roughHead = left => { const n = new Set(left.map(x => x.taskId)).size; return n ? `${n === 1 ? 'One thing' : `${n} things`} left tonight` : ''; };
+const dueText = t => `due ${dayName(t.due) === 'today' ? 'today' : dayNum(t.due) - dayNum(todayStr()) === 1 ? 'tomorrow' : dayName(t.due)} ${fmt(toMin(t.dueTime))}`;
 function roughDay() {
   if (activeLife()?.kind === 'off') { hidePop(); return toast('🌙 Already resting. Nothing is planned tonight.'); }
   const key = todayStr(), m = Math.floor(nowMin() / 5) * 5, by = {};
-  for (const x of plan.sessions) if (x.date === key && x.end > nowMin()) by[x.taskId] = (by[x.taskId] || 0) + x.end - Math.max(x.start, m);
-  state.roughUndo = { date: key, let: {}, ...startLife(0, '', 'off') };
+  // something to hand in by the end of tomorrow has to get done, so its blocks stay. Everything else gets out of the way.
+  const must = new Set(dueTomorrow().map(t => t.id)), stay = [];
+  for (const x of plan.sessions) if (x.date === key && x.end > nowMin()) {
+    if (must.has(x.taskId) && x.end - Math.max(x.start, m) >= 5) stay.push({ id: uid(), taskId: x.taskId, date: key, start: hm(Math.max(x.start, m)), end: hm(x.end), rough: true });
+    else by[x.taskId] = (by[x.taskId] || 0) + x.end - Math.max(x.start, m);
+  }
+  const did = startLife(0, '', 'off'), moved = new Set(did.moved);
+  state.moved = (state.moved || []).filter(x => !(moved.has(x) && stay.some(p => p.taskId === x.taskId)));
+  state.pins = [...state.pins, ...stay];
+  state.roughUndo = { date: key, let: {}, kept: stay.map(p => p.id), ...did };
   const items = stillOwed(Object.entries(by).map(([taskId, min]) => ({ taskId, min })));
   hidePop();
   if (items.length) return openReplan('rough', splitItems(items));
-  save(); render(); toast('🌙 Rough day. Nothing else was planned. Rest up.');
+  save(); render(); toast(stay.length ? `🌙 Rough day. Just ${task(stay[0].taskId).title}${new Set(stay.map(p => p.taskId)).size > 1 ? ' and what else is due tomorrow' : ''} tonight.` : '🌙 Rough day. Nothing else was planned. Rest up.');
 }
 // puts back exactly what the rough day changed; anything you did since stays
 function undoRough() {
@@ -4525,8 +4599,9 @@ function undoRough() {
   const u = state.roughUndo;
   state.life = state.life.filter(b => b.id !== u.life);
   if (u.cur) { const c = state.life.find(b => b.id === u.cur.id); if (c) c.end = u.cur.end; else state.life.push(u.cur); }
-  const have = new Set((state.pins || []).map(p => p.id));
-  state.pins = [...(state.pins || []), ...u.pins.filter(p => task(p.taskId) && !have.has(p.id))];
+  state.pins = (state.pins || []).filter(p => !(u.kept || []).includes(p.id));
+  const have = new Set(state.pins.map(p => p.id)), done = p => state.log.some(l => l.id !== u.log && l.taskId === p.taskId && l.date === p.date && toMin(l.start) < toMin(p.end) && toMin(p.start) < toMin(l.end));
+  state.pins = [...(state.pins || []), ...u.pins.filter(p => task(p.taskId) && !have.has(p.id) && !done(p))];
   if (u.log) state.log = state.log.filter(l => l.id !== u.log);
   const gone = new Set((u.moved || []).map(x => JSON.stringify(x)));
   state.moved = (state.moved || []).filter(x => !gone.has(JSON.stringify(x)));
@@ -4534,6 +4609,27 @@ function undoRough() {
   state.roughUndo = null; if (state.replan?.kind === 'rough') state.replan = null;
   save(); render(); toast('Tonight\'s plan is back.');
 }
+/* "Last night was rough": for a bad night when you weren't at your laptop. Offered the next day if blocks from
+   last night are still unanswered, or if not studying is about to end your streak. */
+const yesterday = () => ymd(addDays(new Date(), -1));
+const lastLeft = () => { const y = yesterday(); return [...(state.missed || []), ...pendingCheckins()].filter(b => b.date === y && task(b.taskId) && !task(b.taskId).done); };
+function canMarkLast() {
+  const y = yesterday(); if (restDay(y)) return false;
+  return lastLeft().length > 0 || (!state.log.some(l => l.date === y) && streak(addDays(new Date(), -2)) > 0);
+}
+function lastNight() {
+  if (!canMarkLast()) return;
+  const y = yesterday(), left = lastLeft(), by = {};
+  for (const b of left) { const a = toMin(b.start), e = toMin(b.end); by[b.taskId] = (by[b.taskId] || 0) + e - a; noteMoved(b.taskId, y, a, e); }
+  const from = Math.max(left.length ? Math.min(...left.map(b => toMin(b.start))) : 1200, ...state.log.filter(l => l.date === y).map(l => toMin(l.end)));
+  (state.life ||= []).push({ id: uid(), date: y, start: hm(Math.min(from, 1434)), end: '23:59', label: 'Rough day', kind: 'off' });
+  state.missed = (state.missed || []).filter(b => b.date !== y); state.pins = (state.pins || []).filter(p => !left.includes(p));
+  endScene(); hidePop();
+  const split = splitItems(stillOwed(Object.entries(by).map(([taskId, min]) => ({ taskId, min }))));
+  if (split.some(x => x.act === 'letgo')) return openReplan('last', split);
+  save(); render(); toast(`🌙 Marked. Your streak is paused${split.length ? ', and what you missed is spread out' : ''}.`);
+}
+const lastLink = date => date === yesterday() ? '<button class="link" data-act="lastNight">🌙 Last night was rough</button>' : '';
 // where the time ends up: the plan with it compared to the plan without it
 function whereTo(item, less = {}) {
   const tally = p => { const o = {}; for (const x of p.sessions) if (x.taskId === item.taskId) o[x.date] = (o[x.date] || 0) + x.end - x.start; return o; };
@@ -4547,7 +4643,7 @@ function whereTo(item, less = {}) {
 }
 const whereText = list => list.map(x => `${dur(x.min)} ${dayName(x.date)}`).join(', ');
 const lessOf = items => items.filter(x => x.act === 'letgo').reduce((o, x) => ({ ...o, [x.taskId]: (o[x.taskId] || 0) + x.min }), {});
-const limitLine = () => state.settings.dayLimit ? `No day goes over your ${dur(state.settings.dayLimit)} limit${Object.keys(state.overLimit || {}).some(k => k >= todayStr()) ? ', apart from days you chose' : ''}.` : '';
+const limitLine = () => state.settings.dayLimit ? `No day goes over your ${dur(state.settings.dayLimit)} limit${Object.keys(state.overLimit || {}).some(k => k >= todayStr()) ? ', apart from days you chose' : ''}${Object.keys(plan.over).length ? ', except to finish what\'s due' : ''}.` : '';
 // after "didn't get to it": say where the time went, and offer to let it go when that's sensible
 function offerMissed(items) {
   // the time in this block may already have been handled by today's rough day: don't count it twice
@@ -4571,7 +4667,7 @@ function renderReplan() {
   if (r) for (const x of r.items) if (x.act === 'letgo' && !canLetGo(task(x.taskId))) { x.act = 'spread'; r.brief = false; }
   if (!r || focus) { el.className = ''; el.innerHTML = ''; return; }
   const less = lessOf(r.items), spread = r.items.filter(x => x.act === 'spread'), go = r.items.filter(x => x.act === 'letgo');
-  const planned = t => `${dur(leftMin(t, less[t.id] || 0))} of study still planned`;
+  const planned = t => `${dur(leftMin(t, less[t.id] || 0))} of study still planned`, kept = r.kind === 'rough' ? roughLeft() : [];
   el.className = 'show';
   if (r.brief) {
     const x = go[0], t = task(x.taskId), w = whereTo({ taskId: x.taskId, min: r.items.reduce((a, i) => a + i.min, 0) });
@@ -4586,8 +4682,9 @@ function renderReplan() {
     return ui.rpEdit && canLetGo(t) ? `<button class="rp-row" data-act="rpFlip" data-i="${i}" style="--c:${course(t.courseId).color}">${body}<em>${x.act === 'spread' ? 'Let it go instead' : 'Spread it out instead'}</em></button>`
       : `<div class="rp-row" style="--c:${course(t.courseId).color}">${body}</div>`;
   };
-  el.innerHTML = `<div class="ci-h"><span>${r.kind === 'rough' ? '🌙 Rough day' : '⏱ While you were away'}</span><button class="x" data-act="rpKeep" title="Close. Nothing is let go." aria-label="Close">✕</button></div>
-    <b class="ci-t">${r.kind === 'rough' ? 'Tonight is cleared.' : 'Here\'s where that time goes.'}</b>
+  el.innerHTML = `<div class="ci-h"><span>${r.kind === 'rough' ? '🌙 Rough day' : r.kind === 'last' ? '🌙 Last night' : '⏱ While you were away'}</span><button class="x" data-act="rpKeep" title="Close. Nothing is let go." aria-label="Close">✕</button></div>
+    <b class="ci-t">${r.kind === 'rough' ? roughHead(kept) ? roughHead(kept) + '.' : 'Tonight is cleared.' : r.kind === 'last' ? 'Marked. Your streak is paused.' : 'Here\'s where that time goes.'}</b>
+    ${kept.map(x => `<div class="rp-row" style="--c:${course(task(x.taskId).courseId).color}"><b>${esc(task(x.taskId).title)}</b><span class="rp-m">${dur(x.end - x.start)}</span><span class="rp-w">${dueText(task(x.taskId))}</span></div>`).join('')}
     ${spread.length ? `<div class="rp-h">Spread out gently</div>${spread.map(row).join('')}` : ''}
     ${go.length ? `<div class="rp-h">Let go</div>${go.map(row).join('')}` : ''}
     ${limitLine() ? `<p class="rp-l">${limitLine()}</p>` : ''}
@@ -4628,6 +4725,8 @@ function overOption(t) {
 
 Object.assign(actions, {
   undoRough: () => undoRough(),
+  lastNight: () => lastNight(),
+  overOk: () => { state.overOk = overKey(); save(); renderBanner(); },
   pickTheme: el => {
     const k = el.dataset.themeId, sc = $('#modalCard').scrollTop;
     state.settings.theme = k;
@@ -4729,7 +4828,7 @@ function hello() {
     <h1>Good ${h < 12 ? 'morning' : h < 18 ? 'afternoon' : 'evening'}${name ? `, ${esc(name)}` : ''}</h1>
     ${helloLines().map(l => `<p>${esc(l)}</p>`).join('')}
     <div class="sc-act"><button class="primary" data-act="sceneEnd">${h < 12 ? 'Start my day' : 'Let\'s go'}</button>${sunday ? '<button class="ghost" data-act="helloRecap">✨ See how last week went</button>' : ''}</div>
-    ${study ? '<button class="link" data-act="helloRough">Not today? Make it a rough day</button>' : ''}`);
+    ${canMarkLast() ? '<button class="link" data-act="lastNight">🌙 Last night was rough</button>' : ''} ${study ? '<button class="link" data-act="helloRough">Not today? Make it a rough day</button>' : ''}`);
 }
 function maybeHello() {
   if (state.settings.hello && !state.demo && !loadIssue && (state.tasks.length || state.courses.length) && state.helloDay !== todayStr() && new Date().getHours() >= 4 && document.hasFocus() && !busyScreen()) hello();
@@ -4746,7 +4845,7 @@ function watchFinish() {
   if (was && n < was.n) finishing = false;
   if (!finishing || !state.settings.goodbye || state.finishDay === key) return;
   const more = plan.sessions.some(s => s.date === key && s.abs - s.start + s.end > nowAbs()), asks = pendingCheckins().some(p => p.date === key);
-  if (more || currentMode().kind === 'off') { finishing = false; return; }
+  if (more || (currentMode().kind === 'off' && !state.roughUndo?.kept?.length)) { finishing = false; return; }
   if (asks || busyScreen() || replanOpen()) return;   // wait until the screen is clear
   finishing = false; state.finishDay = key; save();
   setTimeout(() => { if (!busyScreen()) goodbye(); }, 1100);
@@ -4806,13 +4905,30 @@ function drawMini() {
   const key = [ask?.id, s?.id, live, currentMode().kind].join();
   if (el.dataset.key !== key || !el.innerHTML) {
     el.dataset.key = key; el.style.setProperty('--c', t ? course(t.courseId).color : 'var(--accent)');
-    el.innerHTML = `<div class="mn-top" data-tauri-drag-region><b data-tauri-drag-region>${t ? `${course(t.courseId).icon || ''} ${esc(t.title)}` : 'Studyscape'}</b>
+    el.innerHTML = `<div class="mn-top"><b>${t ? `${course(t.courseId).icon || ''} ${esc(t.title)}` : 'Studyscape'}</b>
         ${live ? `<button data-act="miniDone" title="Mark this block done">✓</button>` : ''}<button data-act="miniOff" title="Back to the full window">⤢</button></div>
-      <div class="mn-mid" data-tauri-drag-region><span class="mn-big" data-tauri-drag-region></span><span class="mn-small" data-tauri-drag-region></span>${ask ? '<button class="primary sm" data-act="miniOff">Check in</button>' : ''}</div><div class="mn-bar"><i></i></div>`;
+      <div class="mn-mid"><span class="mn-big"></span><span class="mn-small"></span>${ask ? '<button class="primary sm" data-act="miniOff">Check in</button>' : ''}</div><div class="mn-bar"><i></i></div><div class="mn-grip" title="Drag to resize" aria-hidden="true"></div>`;
   }
   $('.mn-big', el).textContent = big; $('.mn-small', el).textContent = small; $('.mn-bar i', el).style.width = w + '%';
 }
 setInterval(() => { if (miniOn) drawMini(); }, 1000);
+// Grab it anywhere except its buttons to move it (to any screen); pull the corner, or any edge, to resize it.
+// The drag only starts once the mouse has moved: Windows can get stuck after a plain click and ignore every drag after it.
+let miniGrab = null;
+document.addEventListener('mousedown', e => {
+  miniGrab = null;
+  if (!miniOn || e.button !== 0 || !e.target.closest('#mini') || e.target.closest('button')) return;
+  e.preventDefault();
+  miniGrab = { x: e.screenX, y: e.screenY, size: !!e.target.closest('.mn-grip') };
+});
+document.addEventListener('mousemove', e => {
+  if (!miniGrab) return;
+  if (!(e.buttons & 1)) { miniGrab = null; return; }
+  if (Math.hypot(e.screenX - miniGrab.x, e.screenY - miniGrab.y) < 4) return;
+  const { size } = miniGrab; miniGrab = null;
+  tauriInvoke('drag_mini', { resize: size }).catch(err => console.error(err));
+});
+document.addEventListener('mouseup', () => { miniGrab = null; });
 
 Object.assign(actions, {
   undo: () => stepBack(), redo: () => stepForward(),

@@ -5,6 +5,27 @@ Every GitHub release shows its notes from this file, and so does the "Update ava
 
 <!-- To add notes for the next version: add a "## vX.Y.Z · date" section at the top, then run .\release.ps1 -->
 
+## v1.0.7 · Dec 23, 2026
+
+**Rough days don't cost you your streak**
+- A rough day or a day off now pauses your streak instead of breaking it.
+
+**Deadlines win**
+- If an assignment won't fit under your daily limit before it's due, the plan goes over by just what's missing and tells you in one line.
+- Study for quizzes and exams still stays under your limit.
+
+**Rough day keeps what's due tomorrow**
+- If you have to hand something in tomorrow, that one thing stays tonight. Everything else gets out of the way.
+
+**"Last night was rough"**
+- Had a bad night away from your laptop? Tap it the next day, in the greeting or on the check-in card. Your streak pauses, and what you missed is taken care of.
+
+**A better mini window**
+- It has its own ▣ Mini button in the top bar, right next to ☰ Menu.
+- Drag it from anywhere on it, even to another screen.
+- Pull the corner or an edge to resize it. The text grows and shrinks with it.
+- It opens again where you left it, at the size you picked.
+
 ## v1.0.6 · Dec 22, 2026
 
 **Hello and goodbye**

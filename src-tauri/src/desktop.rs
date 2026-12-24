@@ -1,4 +1,5 @@
 //! Desktop-only pieces: the tray icon, starting with the computer, and automatic backup files.
+use serde::{Deserialize, Serialize};
 use std::{
   fs,
   path::{Path, PathBuf},
@@ -10,7 +11,7 @@ use std::{
 use tauri::{
   menu::{Menu, MenuItem},
   tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-  AppHandle, Builder, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow, WindowEvent, Wry,
+  AppHandle, Builder, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow, Window, WindowEvent, Wry,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
@@ -24,10 +25,48 @@ struct KeepRunning(AtomicBool);
 #[derive(Default)]
 struct Mini {
   full: Option<(PhysicalPosition<i32>, PhysicalSize<u32>, bool)>,
-  last: Option<PhysicalPosition<i32>>,
+  last: Option<Place>,
+}
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct Place {
+  x: i32,
+  y: i32,
+  w: u32,
+  h: u32,
 }
 const MINI: LogicalSize<f64> = LogicalSize { width: 320.0, height: 116.0 };
+const MINI_MIN: LogicalSize<f64> = LogicalSize { width: 210.0, height: 88.0 };
+const MINI_MAX: LogicalSize<f64> = LogicalSize { width: 760.0, height: 420.0 };
 const SMALLEST: LogicalSize<f64> = LogicalSize { width: 900.0, height: 600.0 };   // same as tauri.conf.json
+
+fn mini_file(app: &AppHandle) -> Option<PathBuf> {
+  app.path().app_data_dir().ok().map(|d| d.join("mini.json"))
+}
+
+/// Remembers where the mini timer is and how big, also for the next time Studyscape is opened.
+fn keep_place(window: &Window) {
+  let app = window.app_handle();
+  let state = app.state::<Mutex<Mini>>();
+  // busy means set_mini is changing the window right now: it saves the place itself
+  let Ok(mut mini) = state.try_lock() else { return };
+  if mini.full.is_none() {
+    return;
+  }
+  if let (Ok(p), Ok(s)) = (window.outer_position(), window.inner_size()) {
+    save_place(app, &mut mini, Place { x: p.x, y: p.y, w: s.width, h: s.height });
+  }
+}
+
+fn save_place(app: &AppHandle, mini: &mut Mini, place: Place) {
+  if mini.last == Some(place) {
+    return;
+  }
+  mini.last = Some(place);
+  if let (Some(f), Ok(json)) = (mini_file(app), serde_json::to_string(&place)) {
+    let _ = f.parent().map(fs::create_dir_all);
+    let _ = fs::write(f, json);
+  }
+}
 
 pub fn show(app: &AppHandle) {
   if let Some(w) = app.get_webview_window("main") {
@@ -45,10 +84,14 @@ pub fn add(builder: Builder<Wry>) -> Builder<Wry> {
     .manage(KeepRunning(AtomicBool::new(true)))
     .manage(Mutex::new(Mini::default()))
     .invoke_handler(tauri::generate_handler![
-      set_tray, set_mini, get_autostart, set_autostart, save_backup, list_backups, read_backup, open_backups,
+      set_tray, set_mini, drag_mini, get_autostart, set_autostart, save_backup, list_backups, read_backup, open_backups,
       crate::update::app_version, crate::update::check_update, crate::update::install_update
     ])
     .on_window_event(|window, event| {
+      // done moving or resizing it: clicking anything else is the moment to remember where it is
+      if matches!(event, WindowEvent::Focused(false) | WindowEvent::CloseRequested { .. }) {
+        keep_place(window);
+      }
       if let WindowEvent::CloseRequested { api, .. } = event {
         let app = window.app_handle();
         // only hide if there's a tray icon to come back from
@@ -117,39 +160,83 @@ fn set_mini(window: WebviewWindow, mini: State<Mutex<Mini>>, on: bool) -> tauri:
       window.unmaximize()?;
     }
     mini.full = Some((window.outer_position()?, window.inner_size()?, max));
-    window.set_min_size(None::<LogicalSize<f64>>)?;
+    window.set_min_size(Some(MINI_MIN))?;
+    window.set_max_size(Some(MINI_MAX))?;
+    window.set_maximizable(false)?;
     window.set_decorations(false)?;
-    window.set_size(MINI)?;
-    window.set_resizable(false)?;
     window.set_always_on_top(true)?;
-    let spot = match mini.last {
-      Some(p) => Some(p),
+    if mini.last.is_none() {
+      mini.last = mini_file(window.app_handle()).and_then(|f| fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok());
+    }
+    // only go back there if that spot is still on a screen (a monitor may have been unplugged)
+    let on_screen = |p: &Place| {
+      let (cx, cy) = (p.x + p.w as i32 / 2, p.y + p.h as i32 / 2);
+      window.available_monitors().unwrap_or_default().iter().any(|m| {
+        let (at, size) = (m.position(), m.size());
+        cx >= at.x && cx < at.x + size.width as i32 && cy >= at.y && cy < at.y + size.height as i32
+      })
+    };
+    if let Some(p) = mini.last.filter(on_screen) {
+      window.set_position(PhysicalPosition::new(p.x, p.y))?;
+      window.set_size(PhysicalSize::new(p.w, p.h))?;
+    } else {
+      window.set_size(MINI)?;
       // first time: the bottom right corner, above the taskbar
-      None => window.current_monitor()?.map(|m| {
+      if let Some(m) = window.current_monitor()? {
         let (area, k) = (m.work_area(), m.scale_factor());
-        PhysicalPosition::new(
+        window.set_position(PhysicalPosition::new(
           area.position.x + area.size.width as i32 - ((MINI.width + 16.0) * k) as i32,
           area.position.y + area.size.height as i32 - ((MINI.height + 16.0) * k) as i32,
-        )
-      }),
-    };
-    if let Some(p) = spot {
-      window.set_position(p)?;
+        ))?;
+      }
     }
   } else if let Some((pos, size, max)) = mini.full.take() {
-    mini.last = window.outer_position().ok();
+    if let (Ok(p), Ok(s)) = (window.outer_position(), window.inner_size()) {
+      save_place(window.app_handle(), &mut mini, Place { x: p.x, y: p.y, w: s.width, h: s.height });
+    }
     window.set_always_on_top(false)?;
-    window.set_resizable(true)?;
+    window.set_max_size(None::<LogicalSize<f64>>)?;
+    window.set_maximizable(true)?;
     window.set_decorations(true)?;
     window.set_min_size(Some(SMALLEST))?;
-    window.set_size(size)?;
+    // move first: Windows rescales it on the way if the two screens have different zoom levels
     window.set_position(pos)?;
+    window.set_size(size)?;
     if max {
       window.maximize()?;
     }
     window.set_focus()?;
   }
   Ok(())
+}
+
+/// Is a mouse button down right now? (Either one: they can be swapped for left-handed use.)
+#[cfg(windows)]
+fn mouse_held() -> bool {
+  #[link(name = "user32")]
+  unsafe extern "system" {
+    fn GetAsyncKeyState(key: i32) -> i16;
+  }
+  [1, 2].iter().any(|&k| unsafe { GetAsyncKeyState(k) } < 0)
+}
+#[cfg(not(windows))]
+fn mouse_held() -> bool {
+  true
+}
+
+/// Moves the mini timer with the mouse, or resizes it from the corner. Starting a drag after the button
+/// is already up never ends, and then every later drag is ignored, so check first.
+#[tauri::command]
+fn drag_mini(window: Window, resize: bool) -> tauri::Result<()> {
+  if !mouse_held() {
+    return Ok(());
+  }
+  if resize {
+    // Tauri doesn't export the direction's type, so it's read from its name
+    window.start_resize_dragging(serde_json::from_str("\"SouthEast\"")?)
+  } else {
+    window.start_dragging()
+  }
 }
 
 #[tauri::command]
